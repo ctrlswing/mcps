@@ -4,7 +4,7 @@
 
 Open-source MCP servers built from real paid media workflows.
 
-Part of [channel47](https://channel47.dev), agentic marketing systems marketers can run. Pair these connectors with the standalone [`channel47/skills`](https://github.com/channel47/skills) repo for media buying and creative strategy workflows.
+Built by Jackson Dean at [channel47](https://channel47.dev), a one-person studio building AI workflows for small e-commerce teams.
 
 ## Servers
 
@@ -29,9 +29,8 @@ npm test
 
 ## Links
 
-- [channel47](https://channel47.dev) — agentic marketing systems marketers can run
+- [Work with Jackson](https://channel47.dev) on a recurring e-commerce workflow.
 - [Skills](https://github.com/channel47/skills) — standalone marketing skills
-- [Build Notes](https://channel47.dev/subscribe) — weekly build breakdowns
 - [X](https://x.com/ctrlswing) / [LinkedIn](https://www.linkedin.com/in/jackson-d-9979a7a0/) / [GitHub](https://github.com/channel47)
 
 ## License

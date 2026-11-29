@@ -5,7 +5,7 @@
 
 MCP server for Google Ads API access via GAQL (Google Ads Query Language). Built by a practitioner managing 25+ ad accounts daily — not a demo.
 
-Part of [channel47](https://channel47.dev), the open-source ecosystem of profession plugins for Claude Code. [Get the newsletter](https://channel47.dev/subscribe) for weekly skill breakdowns from production use.
+Built by Jackson Dean at [channel47](https://channel47.dev), a one-person studio building AI workflows for small e-commerce teams.
 
 ## What It Does
 
@@ -271,8 +271,7 @@ Pairs with the [media-buyer plugin](https://github.com/channel47/plugins), which
 
 ## Links
 
-- [channel47](https://channel47.dev) — open-source profession plugins for Claude Code
-- [Build Notes](https://channel47.dev/subscribe) — weekly skill breakdowns from production use
+- [Work with Jackson](https://channel47.dev) on a recurring e-commerce workflow.
 - [Media Buyer Plugin](https://github.com/channel47/plugins) — the paid-search toolkit this MCP powers
 - [NPM Package](https://www.npmjs.com/package/@channel47/google-ads-mcp)
 - [Google Ads API](https://developers.google.com/google-ads/api/docs/start) / [GAQL Reference](https://developers.google.com/google-ads/api/docs/query/overview)
