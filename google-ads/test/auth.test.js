@@ -10,6 +10,7 @@
 
 import { test, describe, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert';
+import { validateEnvironment } from '../server/auth.js';
 
 const originalEnv = { ...process.env };
 
@@ -19,6 +20,45 @@ beforeEach(() => {
 
 afterEach(() => {
   process.env = { ...originalEnv };
+});
+
+describe('validateEnvironment', () => {
+  test('passes with OAuth credentials alone (developer token optional post-Sept 2026)', () => {
+    delete process.env.GOOGLE_ADS_DEVELOPER_TOKEN;
+    process.env.GOOGLE_ADS_CLIENT_ID = 'test-client-id';
+    process.env.GOOGLE_ADS_CLIENT_SECRET = 'test-client-secret';
+    process.env.GOOGLE_ADS_REFRESH_TOKEN = 'test-refresh-token';
+
+    const result = validateEnvironment();
+    assert.strictEqual(result.valid, true);
+    assert.deepStrictEqual(result.missing, []);
+  });
+
+  test('passes when legacy GOOGLE_ADS_DEVELOPER_TOKEN is also present', () => {
+    process.env.GOOGLE_ADS_DEVELOPER_TOKEN = 'legacy-dev-token';
+    process.env.GOOGLE_ADS_CLIENT_ID = 'test-client-id';
+    process.env.GOOGLE_ADS_CLIENT_SECRET = 'test-client-secret';
+    process.env.GOOGLE_ADS_REFRESH_TOKEN = 'test-refresh-token';
+
+    const result = validateEnvironment();
+    assert.strictEqual(result.valid, true);
+    assert.deepStrictEqual(result.missing, []);
+  });
+
+  test('reports missing OAuth credentials without requiring developer token', () => {
+    delete process.env.GOOGLE_ADS_DEVELOPER_TOKEN;
+    delete process.env.GOOGLE_ADS_CLIENT_ID;
+    delete process.env.GOOGLE_ADS_CLIENT_SECRET;
+    delete process.env.GOOGLE_ADS_REFRESH_TOKEN;
+
+    const result = validateEnvironment();
+    assert.strictEqual(result.valid, false);
+    assert.deepStrictEqual(result.missing, [
+      'GOOGLE_ADS_CLIENT_ID',
+      'GOOGLE_ADS_CLIENT_SECRET',
+      'GOOGLE_ADS_REFRESH_TOKEN',
+    ]);
+  });
 });
 
 // Mirror the resolution logic from auth.js:73

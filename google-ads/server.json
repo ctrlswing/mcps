@@ -1,0 +1,74 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.ctrlswing/google-ads-mcp",
+  "title": "Google Ads MCP (ctrlswing)",
+  "description": "Google Ads MCP server with GAQL querying, multi-MCC routing, and dry-run safe mutations.",
+  "version": "1.2.1",
+  "repository": {
+    "source": "github",
+    "url": "https://github.com/ctrlswing/mcps",
+    "subfolder": "google-ads"
+  },
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "@ctrlswing/google-ads-mcp",
+      "version": "1.2.1",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "GOOGLE_ADS_CLIENT_ID",
+          "description": "OAuth 2.0 Client ID from your Google Cloud project.",
+          "isRequired": true,
+          "isSecret": false,
+          "format": "string"
+        },
+        {
+          "name": "GOOGLE_ADS_CLIENT_SECRET",
+          "description": "OAuth 2.0 Client Secret from your Google Cloud project.",
+          "isRequired": true,
+          "isSecret": true,
+          "format": "string"
+        },
+        {
+          "name": "GOOGLE_ADS_REFRESH_TOKEN",
+          "description": "OAuth 2.0 Refresh Token authorized for the Google Ads API.",
+          "isRequired": true,
+          "isSecret": true,
+          "format": "string"
+        },
+        {
+          "name": "GOOGLE_ADS_LOGIN_CUSTOMER_ID",
+          "description": "Default manager (MCC) account ID (10 digits, no dashes).",
+          "isRequired": false,
+          "isSecret": false,
+          "format": "string"
+        },
+        {
+          "name": "GOOGLE_ADS_DEFAULT_CUSTOMER_ID",
+          "description": "Default Google Ads customer account ID for queries (10 digits, no dashes).",
+          "isRequired": false,
+          "isSecret": false,
+          "format": "string"
+        },
+        {
+          "name": "GOOGLE_ADS_READ_ONLY",
+          "description": "Set to 'true' to hide and disable the mutate tool entirely.",
+          "isRequired": false,
+          "isSecret": false,
+          "format": "string",
+          "default": "false"
+        },
+        {
+          "name": "GOOGLE_ADS_DEVELOPER_TOKEN",
+          "description": "Legacy Google Ads developer token (optional post-Sept 2026 sunset).",
+          "isRequired": false,
+          "isSecret": true,
+          "format": "string"
+        }
+      ]
+    }
+  ]
+}

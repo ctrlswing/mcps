@@ -4,7 +4,7 @@ A Codex plugin for [ctrlswing's Google Ads MCP server](https://github.com/ctrlsw
 It provides account discovery, GAQL queries, and mutations that default to a dry
 run, plus a skill for account routing, reporting, and requested changes.
 
-The default runtime is pinned to `@ctrlswing/google-ads-mcp@1.2.0`. The plugin
+The default runtime is pinned to `@ctrlswing/google-ads-mcp@1.2.1`. The plugin
 runs locally and needs Node.js 18+ and npm on Codex's PATH. The first launch
 downloads the package through npm. Each person supplies their own credentials.
 There is no hosted service or browser-based sign-in bundled with this plugin.
@@ -53,7 +53,6 @@ Create `~/.config/ctrlswing/google-ads.json` **outside the plugin folder** (lega
 ```json
 {
   "env": {
-    "GOOGLE_ADS_DEVELOPER_TOKEN": "your-developer-token",
     "GOOGLE_ADS_CLIENT_ID": "your-oauth-client-id",
     "GOOGLE_ADS_CLIENT_SECRET": "your-oauth-client-secret",
     "GOOGLE_ADS_REFRESH_TOKEN": "your-oauth-refresh-token"
@@ -61,8 +60,9 @@ Create `~/.config/ctrlswing/google-ads.json` **outside the plugin folder** (lega
 }
 ```
 
-Use your Google Ads developer token and OAuth credentials as described in the
+Use your Google Cloud OAuth credentials as described in the
 [server configuration guide](https://github.com/ctrlswing/mcps/tree/main/google-ads#configuration).
+`GOOGLE_ADS_DEVELOPER_TOKEN` is no longer required (accepted as optional for legacy configs).
 Create the parent directory if needed and restrict file access:
 
 ```sh
@@ -111,10 +111,6 @@ Use either `env` or `launcher`, never both.
 `--check` validates local configuration only. In launcher mode it does not
 verify the launcher's credentials. Test the connection in Codex with account
 discovery through the intended MCC. No campaign changes are needed for setup.
-
-The published server at version 1.2.0 omits the Markdown files behind its two
-documentation resources. Its tools and prompts are available; use the online
-Google Ads reference if a documentation-resource read fails.
 
 ## Share or update
 

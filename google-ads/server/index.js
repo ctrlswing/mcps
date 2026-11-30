@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { readFileSync } from 'node:fs';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import {
@@ -25,8 +26,10 @@ import { getResourcesList, readResource } from './resources/index.js';
 import { getPromptsList, renderPrompt } from './prompts/templates.js';
 
 // Server metadata
+const { version: SERVER_VERSION } = JSON.parse(
+  readFileSync(new URL('../package.json', import.meta.url), 'utf8')
+);
 const SERVER_NAME = 'google-ads-mcp';
-const SERVER_VERSION = '1.1.1';
 
 // Validate environment on startup
 const { valid, missing } = validateEnvironment();

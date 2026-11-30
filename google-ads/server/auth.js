@@ -1,8 +1,9 @@
 import { GoogleAdsApi } from 'google-ads-api';
 
-// Required environment variables for OAuth 2.0 authentication
+// Required environment variables for OAuth 2.0 authentication.
+// Note: Google sunset Google Ads API developer tokens on September 9, 2026;
+// GOOGLE_ADS_DEVELOPER_TOKEN is optional and kept only for legacy configs.
 const REQUIRED_ENV_VARS = [
-  'GOOGLE_ADS_DEVELOPER_TOKEN',
   'GOOGLE_ADS_CLIENT_ID',
   'GOOGLE_ADS_CLIENT_SECRET',
   'GOOGLE_ADS_REFRESH_TOKEN',
@@ -45,10 +46,12 @@ export function initializeGoogleAdsClient() {
 
   // Initialize Google Ads client
   try {
+    // Pass empty string when developer token is omitted so google-ads-api's
+    // callHeaders never puts `undefined` into gRPC metadata.
     cachedClient = new GoogleAdsApi({
       client_id: process.env.GOOGLE_ADS_CLIENT_ID,
       client_secret: process.env.GOOGLE_ADS_CLIENT_SECRET,
-      developer_token: process.env.GOOGLE_ADS_DEVELOPER_TOKEN,
+      developer_token: process.env.GOOGLE_ADS_DEVELOPER_TOKEN || '',
     });
 
     return cachedClient;

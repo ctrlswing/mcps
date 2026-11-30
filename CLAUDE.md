@@ -5,25 +5,26 @@ Standalone MCP servers published independently. npm workspaces monorepo.
 ## Structure
 
 ```
-bing-ads/        # Microsoft Advertising (Bing Ads) API (npm: @ctrlswing/bing-ads-mcp)
-google-ads/      # Google Ads API via GAQL (npm: @ctrlswing/google-ads-mcp)
-linkedin-ads/    # LinkedIn Marketing API (npm: @ctrlswing/linkedin-ads-mcp)
-meta-ads/        # Meta Ads (Facebook/Instagram) API (npm: @ctrlswing/meta-ads-mcp)
-pinterest-ads/   # Pinterest Ads API v5 (npm: @ctrlswing/pinterest-ads-mcp)
-tiktok-ads/      # TikTok for Business API (npm: @ctrlswing/tiktok-ads-mcp)
+google-ads/      # Active: Google Ads API via GAQL + dry-run mutations (npm: @ctrlswing/google-ads-mcp)
+bing-ads/        # Active: Microsoft Advertising API + Merchant Center feeds (npm: @ctrlswing/bing-ads-mcp)
+linkedin-ads/    # Parked (no active development)
+meta-ads/        # Archived (superseded by Meta's official hosted MCP)
+pinterest-ads/   # Parked (no active development)
+tiktok-ads/      # Archived (superseded by TikTok's official hosted MCP)
 ```
 
 ## Commands
 
 ```bash
-npm install          # from repo root
-npm run build        # build all JS/TS servers
-npm run test         # test all JS/TS servers
+npm install              # from repo root
+npm test -w google-ads   # test Google Ads MCP
+npm test -w bing-ads     # test Bing Ads MCP
 ```
 
 ## Conventions
 
 - Brand name is lowercase `ctrlswing` everywhere.
+- Active development and Official MCP Registry publishing (`server.json`) apply only to `google-ads` and `bing-ads`.
 - Each server can also run tests independently: `cd <server> && npm test`.
 
 ## Gotchas

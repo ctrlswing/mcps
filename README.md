@@ -2,33 +2,34 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
-Open-source MCP servers built from real paid media workflows.
+Open-source MCP servers for **Google Ads** and **Microsoft Advertising (Bing Ads)** with dry-run-by-default mutations — built from real e-commerce Search & Shopping workflows by Jackson Dean at [ctrlswing](https://ctrlswing.com).
 
-Built by Jackson Dean at [ctrlswing](https://ctrlswing.com) — agent-native workflows and tools for e-commerce search and shopping.
+## Active Servers
 
-## Servers
+Both official first-party MCPs (Google Ads and Microsoft Advertising) restrict or block campaign, bid, budget, and keyword mutations — and Microsoft's official server omits Merchant Center product feeds. These two servers fill that gap:
 
-| Server | Description | Language | Install |
-|--------|-------------|----------|---------|
-| [google-ads](./google-ads/) | Google Ads API via GAQL | Node.js | `npm i @ctrlswing/google-ads-mcp` |
-| [bing-ads](./bing-ads/) | Microsoft Advertising campaigns, reporting, and mutations | Node.js | `npm i -g @ctrlswing/bing-ads-mcp` |
-| [meta-ads](./meta-ads/) | Meta (Facebook/Instagram) Ads API | Node.js | `npm i @ctrlswing/meta-ads-mcp` |
-| [linkedin-ads](./linkedin-ads/) | LinkedIn Marketing API campaigns, analytics, and mutations | Node.js | `npm i @ctrlswing/linkedin-ads-mcp` |
-| [tiktok-ads](./tiktok-ads/) | TikTok for Business API campaigns, reporting, and mutations | Node.js | `npm i @ctrlswing/tiktok-ads-mcp` |
-| [pinterest-ads](./pinterest-ads/) | Pinterest Ads API v5 campaigns, analytics, and mutations | Node.js | `npm i @ctrlswing/pinterest-ads-mcp` |
+| Server | Description | Install |
+|--------|-------------|---------|
+| [google-ads](./google-ads/) | Google Ads GAQL queries, multi-MCC routing, and dry-run safe mutations | `npx -y @ctrlswing/google-ads-mcp@latest` |
+| [bing-ads](./bing-ads/) | Microsoft Advertising campaigns, Shopping mutations, reporting, and Merchant Center feeds | `npx -y @ctrlswing/bing-ads-mcp@latest` |
 
-Each server has its own README with setup instructions and API details.
+## Archived / Parked Connectors
 
-## Maintenance Scope
+These connectors remain in the repository for reference only and are **not** actively maintained or published to the Official MCP Registry:
 
-**Google Ads** and **Bing Ads** are the actively developed priorities. Meta, LinkedIn, TikTok, and Pinterest connectors remain available in maintenance mode.
+| Server | Status | Why |
+|--------|--------|-----|
+| [meta-ads](./meta-ads/) | Archived | Meta now ships an official hosted MCP (`mcp.facebook.com/ads`) with browser OAuth and full paused-by-default writes. |
+| [tiktok-ads](./tiktok-ads/) | Archived | TikTok for Business now ships an official hosted MCP with browser OAuth and full writes. |
+| [linkedin-ads](./linkedin-ads/) | Parked | Outside core e-commerce Search & Shopping focus. |
+| [pinterest-ads](./pinterest-ads/) | Parked | Outside active daily focus (may revisit if needed while Pinterest's official MCP stays in closed alpha). |
 
 ## Development
 
 ```bash
 npm install
-npm run build
-npm test
+npm test -w google-ads
+npm test -w bing-ads
 ```
 
 ## Links

@@ -4,13 +4,20 @@ import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 
-const PACKAGE = '@ctrlswing/google-ads-mcp@1.2.0';
+const PACKAGE = '@ctrlswing/google-ads-mcp@1.2.1';
 const REQUIRED = [
-  'GOOGLE_ADS_DEVELOPER_TOKEN', 'GOOGLE_ADS_CLIENT_ID',
-  'GOOGLE_ADS_CLIENT_SECRET', 'GOOGLE_ADS_REFRESH_TOKEN',
+  'GOOGLE_ADS_CLIENT_ID',
+  'GOOGLE_ADS_CLIENT_SECRET',
+  'GOOGLE_ADS_REFRESH_TOKEN',
 ];
-const ALLOWED = new Set([...REQUIRED, 'GOOGLE_ADS_LOGIN_CUSTOMER_ID',
-  'GOOGLE_ADS_DEFAULT_CUSTOMER_ID', 'GOOGLE_ADS_CUSTOMER_ID', 'GOOGLE_ADS_READ_ONLY']);
+const ALLOWED = new Set([
+  ...REQUIRED,
+  'GOOGLE_ADS_DEVELOPER_TOKEN',
+  'GOOGLE_ADS_LOGIN_CUSTOMER_ID',
+  'GOOGLE_ADS_DEFAULT_CUSTOMER_ID',
+  'GOOGLE_ADS_CUSTOMER_ID',
+  'GOOGLE_ADS_READ_ONLY',
+]);
 const defaultConfigPath = join(homedir(), '.config', 'ctrlswing', 'google-ads.json');
 const legacyConfigPath = join(homedir(), '.config', 'channel47', 'google-ads.json');
 const configPath = process.env.GOOGLE_ADS_PLUGIN_CONFIG ||

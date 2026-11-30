@@ -10,7 +10,6 @@ import { registerPlugin } from '../codex/google-ads/scripts/register.mjs';
 const plugin = resolve(dirname(fileURLToPath(import.meta.url)), '../codex/google-ads');
 const runScript = join(plugin, 'scripts/run.mjs');
 const required = {
-  GOOGLE_ADS_DEVELOPER_TOKEN: 'test-developer-token',
   GOOGLE_ADS_CLIENT_ID: 'test-client-id',
   GOOGLE_ADS_CLIENT_SECRET: 'test-secret',
   GOOGLE_ADS_REFRESH_TOKEN: 'test-refresh-token',
@@ -37,6 +36,16 @@ test('credential check reports presence without disclosing secrets or account ID
   for (const value of [...Object.values(required), '1234567890']) {
     assert.ok(!`${result.stdout}${result.stderr}`.includes(value));
   }
+});
+
+test('legacy GOOGLE_ADS_DEVELOPER_TOKEN remains accepted as optional', t => {
+  const { env } = fixture(t, {
+    env: { ...required, GOOGLE_ADS_DEVELOPER_TOKEN: 'legacy-dev-token' },
+  });
+  const result = run(env);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /required credentials present/);
+  assert.ok(!`${result.stdout}${result.stderr}`.includes('legacy-dev-token'));
 });
 
 test('explicit credential sources cannot inherit another identity', t => {

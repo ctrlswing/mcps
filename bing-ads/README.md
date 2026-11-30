@@ -79,6 +79,14 @@ Query entity data from Campaign Management API.
 }
 ```
 
+### list_stores
+
+List Microsoft Merchant Center stores accessible to the account (use this to find `store_id` values for `list_products` and Shopping campaign creation).
+
+**Parameters:**
+- `account_id` (string, optional)
+- `customer_id` (string, optional)
+
 ### list_products
 
 List products from a Microsoft Merchant Center store via Content API.
@@ -97,6 +105,16 @@ List products from a Microsoft Merchant Center store via Content API.
   "max_results": 100
 }
 ```
+
+### get_editorial_reasons
+
+Fetch editorial disapproval reasons for ads or keywords.
+
+**Parameters:**
+- `entity_type` (string, required): `Ad` or `Keyword`
+- `entity_ids` (array, required): Array of `{ entity_id, ad_group_id }` objects
+- `account_id` (string, optional)
+- `customer_id` (string, optional)
 
 ### report
 
