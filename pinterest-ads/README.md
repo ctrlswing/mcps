@@ -1,8 +1,8 @@
-# @channel47/pinterest-ads-mcp
+# @ctrlswing/pinterest-ads-mcp
 
 MCP server for Pinterest Ads using the Pinterest REST API (`v5`).
 
-This server exposes four tools expected by channel47 Pinterest workflows:
+This server exposes four tools expected by ctrlswing Pinterest workflows:
 
 - `list_accounts`
 - `query`
@@ -14,7 +14,7 @@ This server exposes four tools expected by channel47 Pinterest workflows:
 ### Standalone
 
 ```bash
-npx @channel47/pinterest-ads-mcp@latest
+npx @ctrlswing/pinterest-ads-mcp@latest
 ```
 
 ### Monorepo Development
@@ -67,7 +67,7 @@ warning when that happens because it cannot persist the new value; update
 claude mcp add pinterest-ads \
   --env PINTEREST_ADS_ACCESS_TOKEN=<token> \
   --env PINTEREST_ADS_AD_ACCOUNT_ID=<ad-account-id> \
-  -- npx @channel47/pinterest-ads-mcp@latest
+  -- npx @ctrlswing/pinterest-ads-mcp@latest
 ```
 
 Or as JSON config:
@@ -77,7 +77,7 @@ Or as JSON config:
   "mcpServers": {
     "pinterest-ads": {
       "command": "npx",
-      "args": ["@channel47/pinterest-ads-mcp@latest"],
+      "args": ["@ctrlswing/pinterest-ads-mcp@latest"],
       "env": {
         "PINTEREST_ADS_ACCESS_TOKEN": "<token>",
         "PINTEREST_ADS_AD_ACCOUNT_ID": "<ad-account-id>"

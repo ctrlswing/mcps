@@ -1,5 +1,5 @@
 {
-  "name": "@channel47/pinterest-ads-mcp",
+  "name": "@ctrlswing/pinterest-ads-mcp",
   "version": "0.1.0",
   "description": "Pinterest Ads MCP Server - Query and mutate Pinterest advertising data via REST API v5",
   "main": "server/index.js",
@@ -27,17 +27,17 @@
     "advertising",
     "claude"
   ],
-  "author": "channel47",
+  "author": "ctrlswing",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/channel47/mcps.git",
+    "url": "git+https://github.com/ctrlswing/mcps.git",
     "directory": "pinterest-ads"
   },
   "bugs": {
-    "url": "https://github.com/channel47/mcps/issues"
+    "url": "https://github.com/ctrlswing/mcps/issues"
   },
-  "homepage": "https://github.com/channel47/mcps/tree/main/pinterest-ads#readme",
+  "homepage": "https://github.com/ctrlswing/mcps/tree/main/pinterest-ads#readme",
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.29.0"
   },

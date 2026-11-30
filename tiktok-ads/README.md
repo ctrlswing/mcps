@@ -1,8 +1,8 @@
-# @channel47/tiktok-ads-mcp
+# @ctrlswing/tiktok-ads-mcp
 
 MCP server for TikTok Ads using the TikTok for Business API (`v1.3`).
 
-This server exposes four tools expected by channel47 TikTok workflows:
+This server exposes four tools expected by ctrlswing TikTok workflows:
 
 - `list_accounts`
 - `query`
@@ -14,13 +14,13 @@ This server exposes four tools expected by channel47 TikTok workflows:
 ### Standalone
 
 ```bash
-npx @channel47/tiktok-ads-mcp@latest
+npx @ctrlswing/tiktok-ads-mcp@latest
 ```
 
 ### Claude Code
 
 ```bash
-claude mcp add tiktok-ads --env TIKTOK_ADS_ACCESS_TOKEN=<token> -- npx @channel47/tiktok-ads-mcp@latest
+claude mcp add tiktok-ads --env TIKTOK_ADS_ACCESS_TOKEN=<token> -- npx @ctrlswing/tiktok-ads-mcp@latest
 ```
 
 Or as JSON config:
@@ -30,7 +30,7 @@ Or as JSON config:
   "mcpServers": {
     "tiktok-ads": {
       "command": "npx",
-      "args": ["@channel47/tiktok-ads-mcp@latest"],
+      "args": ["@ctrlswing/tiktok-ads-mcp@latest"],
       "env": {
         "TIKTOK_ADS_ACCESS_TOKEN": "<token>",
         "TIKTOK_ADS_ADVERTISER_ID": "<advertiser id>"

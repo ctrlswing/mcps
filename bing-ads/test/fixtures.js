@@ -113,7 +113,7 @@ export const MOCK_KEYWORDS_RESPONSE = {
   Keywords: [
     {
       Id: 555555555,
-      Text: 'channel47',
+      Text: 'ctrlswing',
       MatchType: 'Exact',
       Status: 'Active',
       EditorialStatus: 'Active',
@@ -132,13 +132,13 @@ export const MOCK_ADS_RESPONSE = {
       Status: 'Active',
       EditorialStatus: 'ActiveLimited',
       Headlines: [
-        { Asset: { Text: 'Official channel47' }, EditorialStatus: 'Active' }
+        { Asset: { Text: 'Official ctrlswing' }, EditorialStatus: 'Active' }
       ],
       Descriptions: [
-        { Asset: { Text: 'Shop direct from channel47.' }, EditorialStatus: 'Disapproved' }
+        { Asset: { Text: 'Shop direct from ctrlswing.' }, EditorialStatus: 'Disapproved' }
       ],
       FinalUrls: [
-        'https://www.channel47.com'
+        'https://www.ctrlswing.com'
       ]
     }
   ]
@@ -169,11 +169,11 @@ export const MOCK_PRODUCTS_RESPONSE = {
       id: 'online:en:US:sku-1',
       offerId: 'sku-1',
       title: 'Blue Shirt',
-      link: 'https://www.channel47.com/products/sku-1',
+      link: 'https://www.ctrlswing.com/products/sku-1',
       price: { value: '19.99', currency: 'USD' },
       availability: 'in stock',
-      brand: 'channel47',
-      imageLink: 'https://www.channel47.com/images/sku-1.jpg'
+      brand: 'ctrlswing',
+      imageLink: 'https://www.ctrlswing.com/images/sku-1.jpg'
     }
   ],
   nextPageToken: 'next-page-token'
@@ -183,8 +183,8 @@ export const MOCK_STORES_RESPONSE = {
   BMCStores: [
     {
       Id: 12345,
-      Name: 'channel47 Store',
-      StoreUrl: 'https://www.channel47.com',
+      Name: 'ctrlswing Store',
+      StoreUrl: 'https://www.ctrlswing.com',
       IsActive: true,
       HasCatalog: true,
       IsProductAdsEnabled: true,
@@ -195,8 +195,8 @@ export const MOCK_STORES_RESPONSE = {
 
 export const SAMPLE_REPORT_CSV = [
   'AccountName,CampaignName,CampaignId,Impressions,Clicks,Spend,Conversions',
-  '"channel47","Search - Brand",333333333,1000,120,55.75,12',
-  '"channel47","Shopping (US)",444444444,2000,180,78.11,20'
+  '"ctrlswing","Search - Brand",333333333,1000,120,55.75,12',
+  '"ctrlswing","Shopping (US)",444444444,2000,180,78.11,20'
 ].join('\n');
 
 // --- Mutation response fixtures ---

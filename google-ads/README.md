@@ -1,11 +1,11 @@
-# @channel47/google-ads-mcp
+# @ctrlswing/google-ads-mcp
 
-[![npm version](https://badge.fury.io/js/@channel47%2Fgoogle-ads-mcp.svg)](https://www.npmjs.com/package/@channel47/google-ads-mcp)
+[![npm version](https://badge.fury.io/js/@ctrlswing%2Fgoogle-ads-mcp.svg)](https://www.npmjs.com/package/@ctrlswing/google-ads-mcp)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
 MCP server for Google Ads API access via GAQL (Google Ads Query Language). Built by a practitioner managing 25+ ad accounts daily — not a demo.
 
-Built by Jackson Dean at [channel47](https://channel47.dev), a one-person studio building AI workflows for small e-commerce teams.
+Built by Jackson Dean at [ctrlswing](https://ctrlswing.com) — agent-native workflows and tools for e-commerce search and shopping.
 
 ## What It Does
 
@@ -16,20 +16,22 @@ Built by Jackson Dean at [channel47](https://channel47.dev), a one-person studio
 
 ## Installation
 
-### For Claude Code Plugin Users
+### Codex Plugin
 
-Bundled with the [media-buyer plugin](https://github.com/channel47/plugins). No manual install required.
+The [Google Ads Codex plugin](./codex/google-ads/) packages this MCP server with account-routing and reporting instructions. It uses the published npm runtime or an existing named connector and keeps credentials outside the package. See the [plugin setup guide](./codex/google-ads/README.md) for installation and sharing.
+
+Build a shareable ZIP from this directory with `python3 scripts/package-codex-plugin.py`.
 
 ### Standalone Use
 
 ```bash
-npx @channel47/google-ads-mcp@latest
+npx @ctrlswing/google-ads-mcp@latest
 ```
 
 Or install globally:
 
 ```bash
-npm install -g @channel47/google-ads-mcp
+npm install -g @ctrlswing/google-ads-mcp
 google-ads-mcp
 ```
 
@@ -59,7 +61,7 @@ google-ads-mcp
   "mcpServers": {
     "google-ads": {
       "command": "npx",
-      "args": ["-y", "@channel47/google-ads-mcp@latest"],
+      "args": ["-y", "@ctrlswing/google-ads-mcp@latest"],
       "env": {
         "GOOGLE_ADS_DEVELOPER_TOKEN": "your-developer-token",
         "GOOGLE_ADS_CLIENT_ID": "your-client-id",
@@ -259,7 +261,7 @@ Campaign creation requires specific fields since Google Ads API v19.2 (September
 ## Development
 
 ```bash
-git clone https://github.com/channel47/mcps.git
+git clone https://github.com/ctrlswing/mcps.git
 cd mcps
 npm install    # workspaces — installs all servers
 npm test       # runs all server tests
@@ -267,15 +269,12 @@ npm test       # runs all server tests
 
 3 core tools. Dry-run by default. OAuth 2.0 with environment-based credentials.
 
-Pairs with the [media-buyer plugin](https://github.com/channel47/plugins), which adds skills, mutation validation hooks, and GAQL reference docs on top of this server.
-
 ## Links
 
-- [Work with Jackson](https://channel47.dev) on a recurring e-commerce workflow.
-- [Media Buyer Plugin](https://github.com/channel47/plugins) — the paid-search toolkit this MCP powers
-- [NPM Package](https://www.npmjs.com/package/@channel47/google-ads-mcp)
+- [ctrlswing.com](https://ctrlswing.com) — tools, notes, and e-commerce AI workflows
+- [NPM Package](https://www.npmjs.com/package/@ctrlswing/google-ads-mcp)
 - [Google Ads API](https://developers.google.com/google-ads/api/docs/start) / [GAQL Reference](https://developers.google.com/google-ads/api/docs/query/overview)
-- [X](https://x.com/ctrlswing) / [LinkedIn](https://www.linkedin.com/in/jackson-d-9979a7a0/) / [GitHub](https://github.com/channel47)
+- [X](https://x.com/ctrlswing) / [LinkedIn](https://www.linkedin.com/in/jackson-d-9979a7a0/) / [GitHub](https://github.com/ctrlswing)
 
 ## License
 

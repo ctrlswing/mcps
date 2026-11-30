@@ -1,25 +1,27 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 
-const PACKAGE = '@channel47/google-ads-mcp@1.2.0';
+const PACKAGE = '@ctrlswing/google-ads-mcp@1.2.0';
 const REQUIRED = [
   'GOOGLE_ADS_DEVELOPER_TOKEN', 'GOOGLE_ADS_CLIENT_ID',
   'GOOGLE_ADS_CLIENT_SECRET', 'GOOGLE_ADS_REFRESH_TOKEN',
 ];
 const ALLOWED = new Set([...REQUIRED, 'GOOGLE_ADS_LOGIN_CUSTOMER_ID',
   'GOOGLE_ADS_DEFAULT_CUSTOMER_ID', 'GOOGLE_ADS_CUSTOMER_ID', 'GOOGLE_ADS_READ_ONLY']);
+const defaultConfigPath = join(homedir(), '.config', 'ctrlswing', 'google-ads.json');
+const legacyConfigPath = join(homedir(), '.config', 'channel47', 'google-ads.json');
 const configPath = process.env.GOOGLE_ADS_PLUGIN_CONFIG ||
-  join(homedir(), '.config', 'channel47', 'google-ads.json');
+  (existsSync(defaultConfigPath) || !existsSync(legacyConfigPath) ? defaultConfigPath : legacyConfigPath);
 const fail = message => {
   console.error(`Google Ads plugin: ${message}`);
   process.exit(1);
 };
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 
-if (process.env.CHANNEL47_GOOGLE_ADS_LAUNCHER_ACTIVE === '1') {
+if (process.env.CTRLSWING_GOOGLE_ADS_LAUNCHER_ACTIVE === '1' || process.env.CHANNEL47_GOOGLE_ADS_LAUNCHER_ACTIVE === '1') {
   fail('Circular launcher configuration. Point launcher at the MCP server, not this plugin.');
 }
 if (!isAbsolute(configPath)) fail('GOOGLE_ADS_PLUGIN_CONFIG must be an absolute path.');
@@ -41,7 +43,7 @@ if (config.env !== undefined && config.launcher !== undefined) {
   fail('Choose one credential source: env or launcher.');
 }
 
-const env = { ...process.env, CHANNEL47_GOOGLE_ADS_LAUNCHER_ACTIVE: '1' };
+const env = { ...process.env, CTRLSWING_GOOGLE_ADS_LAUNCHER_ACTIVE: '1' };
 // An explicitly chosen connection must not inherit another account's Google Ads identity.
 if (config.env !== undefined || config.launcher !== undefined) {
   for (const key of Object.keys(env)) if (key.startsWith('GOOGLE_ADS_')) delete env[key];

@@ -1,8 +1,8 @@
-# @channel47/linkedin-ads-mcp
+# @ctrlswing/linkedin-ads-mcp
 
 MCP server for LinkedIn Ads using the LinkedIn Marketing API (versioned REST, default `LinkedIn-Version: 202605`).
 
-This server exposes four tools expected by channel47 LinkedIn workflows:
+This server exposes four tools expected by ctrlswing LinkedIn workflows:
 
 - `list_accounts`
 - `query`
@@ -14,7 +14,7 @@ This server exposes four tools expected by channel47 LinkedIn workflows:
 ### Standalone
 
 ```bash
-npx @channel47/linkedin-ads-mcp@latest
+npx @ctrlswing/linkedin-ads-mcp@latest
 ```
 
 ### Monorepo Development
@@ -28,7 +28,7 @@ npm run test
 ### Claude Code
 
 ```bash
-claude mcp add linkedin-ads --env LINKEDIN_ADS_ACCESS_TOKEN=<token> -- npx @channel47/linkedin-ads-mcp@latest
+claude mcp add linkedin-ads --env LINKEDIN_ADS_ACCESS_TOKEN=<token> -- npx @ctrlswing/linkedin-ads-mcp@latest
 ```
 
 Or as JSON config:
@@ -38,7 +38,7 @@ Or as JSON config:
   "mcpServers": {
     "linkedin-ads": {
       "command": "npx",
-      "args": ["@channel47/linkedin-ads-mcp@latest"],
+      "args": ["@ctrlswing/linkedin-ads-mcp@latest"],
       "env": {
         "LINKEDIN_ADS_ACCESS_TOKEN": "<token>"
       }

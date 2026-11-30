@@ -1,5 +1,5 @@
 {
-  "name": "@channel47/bing-ads-mcp",
+  "name": "@ctrlswing/bing-ads-mcp",
   "version": "1.3.3",
   "description": "Microsoft Advertising (Bing Ads) MCP Server - Query campaigns, reports, and mutate entities via REST API",
   "main": "server/index.js",
@@ -27,17 +27,17 @@
     "advertising",
     "claude"
   ],
-  "author": "channel47",
+  "author": "ctrlswing",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/channel47/mcps.git",
+    "url": "https://github.com/ctrlswing/mcps.git",
     "directory": "bing-ads"
   },
   "bugs": {
-    "url": "https://github.com/channel47/mcps/issues"
+    "url": "https://github.com/ctrlswing/mcps/issues"
   },
-  "homepage": "https://github.com/channel47/mcps/tree/main/bing-ads#readme",
+  "homepage": "https://github.com/ctrlswing/mcps/tree/main/bing-ads#readme",
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.0.0"
   },

@@ -42,7 +42,7 @@ describe('listProducts', () => {
                 salePrice: { value: '14.99', currency: 'USD' },
                 availability: 'in stock',
                 imageLink: 'https://example.com/images/sku-1.jpg',
-                brand: 'channel47',
+                brand: 'ctrlswing',
                 customLabel0: 'sale',
                 customLabel2: 'spring',
                 mobileLink: 'https://m.example.com/products/sku-1',

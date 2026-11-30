@@ -28,7 +28,7 @@ describe('listAccounts', () => {
     assert.equal(first.name, 'Primary Pinterest Account');
     assert.equal(first.currency, 'USD');
     assert.equal(first.country, 'US');
-    assert.equal(first.owner_username, 'channel47');
+    assert.equal(first.owner_username, 'ctrlswing');
   });
 
   test('follows bookmark pagination and aggregates all account pages', async () => {

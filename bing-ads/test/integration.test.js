@@ -51,7 +51,7 @@ describe('tool integration', () => {
     const productsPayload = JSON.parse(productsResult.content[0].text);
     assert.equal(productsPayload.success, true);
     assert.equal(productsPayload.data.length, 1);
-    assert.equal(productsPayload.data[0].link, 'https://www.channel47.com/products/sku-1');
+    assert.equal(productsPayload.data[0].link, 'https://www.ctrlswing.com/products/sku-1');
 
     const storesResult = await listStores(
       {},

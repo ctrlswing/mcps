@@ -1,11 +1,11 @@
-# @channel47/bing-ads-mcp
+# @ctrlswing/bing-ads-mcp
 
-[![npm version](https://badge.fury.io/js/@channel47%2Fbing-ads-mcp.svg)](https://www.npmjs.com/package/@channel47/bing-ads-mcp)
+[![npm version](https://badge.fury.io/js/@ctrlswing%2Fbing-ads-mcp.svg)](https://www.npmjs.com/package/@ctrlswing/bing-ads-mcp)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
 MCP server for Microsoft Advertising (Bing Ads) via REST APIs. Query campaigns, pull performance reports, read Merchant Center product feeds, and mutate entities with dry-run safety built in.
 
-Built by Jackson Dean at [channel47](https://channel47.dev), a one-person studio building AI workflows for small e-commerce teams.
+Built by Jackson Dean at [ctrlswing](https://ctrlswing.com) — agent-native workflows and tools for e-commerce search and shopping.
 
 ## What It Does
 
@@ -17,20 +17,16 @@ Built by Jackson Dean at [channel47](https://channel47.dev), a one-person studio
 
 ## Installation
 
-### For Claude Code Plugin Users
-
-Bundled with the [media-buyer plugin](https://github.com/channel47/plugins). No manual install required.
-
 ### Standalone Use
 
 ```bash
-npx @channel47/bing-ads-mcp@latest
+npx @ctrlswing/bing-ads-mcp@latest
 ```
 
 Or install globally:
 
 ```bash
-npm install -g @channel47/bing-ads-mcp
+npm install -g @ctrlswing/bing-ads-mcp
 bing-ads-mcp
 ```
 
@@ -161,7 +157,7 @@ Each operation object has `entity` plus one action key (`create`, `update`, or `
 ## Development
 
 ```bash
-git clone https://github.com/channel47/mcps.git
+git clone https://github.com/ctrlswing/mcps.git
 cd mcps
 npm install    # workspaces — installs all servers
 npm test       # runs all server tests
@@ -169,11 +165,10 @@ npm test       # runs all server tests
 
 ## Links
 
-- [Work with Jackson](https://channel47.dev) on a recurring e-commerce workflow.
-- [Media Buyer Plugin](https://github.com/channel47/plugins) — the paid-search toolkit this MCP powers
-- [NPM Package](https://www.npmjs.com/package/@channel47/bing-ads-mcp)
+- [ctrlswing.com](https://ctrlswing.com) — tools, notes, and e-commerce AI workflows
+- [NPM Package](https://www.npmjs.com/package/@ctrlswing/bing-ads-mcp)
 - [Microsoft Advertising API](https://learn.microsoft.com/en-us/advertising/guides/?view=bingads-13)
-- [X](https://x.com/ctrlswing) / [LinkedIn](https://www.linkedin.com/in/jackson-d-9979a7a0/) / [GitHub](https://github.com/channel47)
+- [X](https://x.com/ctrlswing) / [LinkedIn](https://www.linkedin.com/in/jackson-d-9979a7a0/) / [GitHub](https://github.com/ctrlswing)
 
 ## License
 

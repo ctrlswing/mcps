@@ -1,8 +1,8 @@
-# @channel47/meta-ads-mcp
+# @ctrlswing/meta-ads-mcp
 
 MCP server for Meta Ads (Facebook + Instagram) using the Graph API (`v25.0`).
 
-This server exposes three tools expected by channel47 Meta workflows:
+This server exposes three tools expected by ctrlswing Meta workflows:
 
 - `list_accounts`
 - `query`
@@ -13,7 +13,7 @@ This server exposes three tools expected by channel47 Meta workflows:
 ### Standalone
 
 ```bash
-npx @channel47/meta-ads-mcp@latest
+npx @ctrlswing/meta-ads-mcp@latest
 ```
 
 ### Monorepo Development

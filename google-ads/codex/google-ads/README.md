@@ -1,10 +1,10 @@
 # Google Ads for Codex
 
-A Codex plugin for [Channel47's Google Ads MCP server](https://github.com/channel47/mcps/tree/main/google-ads).
+A Codex plugin for [ctrlswing's Google Ads MCP server](https://github.com/ctrlswing/mcps/tree/main/google-ads).
 It provides account discovery, GAQL queries, and mutations that default to a dry
 run, plus a skill for account routing, reporting, and requested changes.
 
-The default runtime is pinned to `@channel47/google-ads-mcp@1.2.0`. The plugin
+The default runtime is pinned to `@ctrlswing/google-ads-mcp@1.2.0`. The plugin
 runs locally and needs Node.js 18+ and npm on Codex's PATH. The first launch
 downloads the package through npm. Each person supplies their own credentials.
 There is no hosted service or browser-based sign-in bundled with this plugin.
@@ -48,7 +48,7 @@ for marketplace setup. This package uses the supported `.codex-plugin` layout.
 
 ## Connect with your own credentials
 
-Create `~/.config/channel47/google-ads.json` **outside the plugin folder**:
+Create `~/.config/ctrlswing/google-ads.json` **outside the plugin folder** (legacy `~/.config/channel47/google-ads.json` is also supported as a fallback):
 
 ```json
 {
@@ -62,11 +62,11 @@ Create `~/.config/channel47/google-ads.json` **outside the plugin folder**:
 ```
 
 Use your Google Ads developer token and OAuth credentials as described in the
-[server configuration guide](https://github.com/channel47/mcps/tree/main/google-ads#configuration).
+[server configuration guide](https://github.com/ctrlswing/mcps/tree/main/google-ads#configuration).
 Create the parent directory if needed and restrict file access:
 
 ```sh
-chmod 600 ~/.config/channel47/google-ads.json
+chmod 600 ~/.config/ctrlswing/google-ads.json
 node ~/plugins/google-ads/scripts/run.mjs --check
 ```
 
@@ -126,4 +126,4 @@ installation from a shared package does not publish it to a public directory.
 When editing an installed local plugin, use Codex's plugin-creator update flow
 to refresh its version/cache and reinstall it, then start a new thread.
 
-MIT license. Built by Channel47; not an official Google plugin.
+MIT license. Built by ctrlswing; not an official Google plugin.

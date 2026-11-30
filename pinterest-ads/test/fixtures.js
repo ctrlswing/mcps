@@ -7,7 +7,7 @@ export const MOCK_LIST_ACCOUNTS_PAGE_1 = {
       country: 'US',
       owner: {
         id: '2680059080000',
-        username: 'channel47'
+        username: 'ctrlswing'
       },
       time_zone: 'America/Los_Angeles',
       permissions: ['OWNER']

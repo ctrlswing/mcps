@@ -1,6 +1,6 @@
 ---
 name: google-ads
-description: Inspect Google Ads accounts, report on campaign performance with GAQL, and validate or apply requested changes through the Channel47 Google Ads MCP tools.
+description: Inspect Google Ads accounts, report on campaign performance with GAQL, and validate or apply requested changes through the ctrlswing Google Ads MCP tools.
 ---
 
 # Google Ads
