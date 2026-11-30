@@ -12,18 +12,20 @@ export async function listAccounts(params = {}) {
   try {
     const includeManagers = params.include_manager_accounts || false;
 
-    // Use login customer ID or default customer ID
-    const customerId = process.env.GOOGLE_ADS_LOGIN_CUSTOMER_ID ||
-                       process.env.GOOGLE_ADS_DEFAULT_CUSTOMER_ID;
+    // Resolve MCC to enumerate — broader fallback than query/mutate because
+    // list_accounts always needs an MCC, while the others target specific accounts
+    const loginCustomerId = params.login_customer_id ||
+                            process.env.GOOGLE_ADS_LOGIN_CUSTOMER_ID ||
+                            process.env.GOOGLE_ADS_DEFAULT_CUSTOMER_ID;
 
-    if (!customerId) {
+    if (!loginCustomerId) {
       throw new Error(
-        'Either GOOGLE_ADS_LOGIN_CUSTOMER_ID or GOOGLE_ADS_DEFAULT_CUSTOMER_ID must be set'
+        'Either login_customer_id parameter, GOOGLE_ADS_LOGIN_CUSTOMER_ID, or GOOGLE_ADS_DEFAULT_CUSTOMER_ID must be set'
       );
     }
 
-    // Get customer client
-    const customer = getCustomerClient(customerId);
+    // Get customer client — login_customer_id serves as both the query target and auth MCC
+    const customer = getCustomerClient(loginCustomerId, loginCustomerId);
 
     // Build query with optional manager filter
     const filters = includeManagers ? '' : "WHERE customer_client.manager = false";

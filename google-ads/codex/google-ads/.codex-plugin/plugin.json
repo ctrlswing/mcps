@@ -1,0 +1,30 @@
+{
+  "name": "google-ads",
+  "version": "0.1.0",
+  "description": "Query Google Ads, inspect accounts, and validate campaign changes with Channel47's Google Ads MCP server.",
+  "author": {
+    "name": "Channel47",
+    "url": "https://channel47.dev"
+  },
+  "homepage": "https://github.com/channel47/mcps/tree/main/google-ads",
+  "repository": "https://github.com/channel47/mcps",
+  "license": "MIT",
+  "keywords": ["google-ads", "gaql", "paid-search", "mcp"],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Google Ads",
+    "shortDescription": "Inspect performance and validate campaign changes.",
+    "longDescription": "Connect Codex to Google Ads through Channel47's MCP server. Discover accounts, run GAQL reports, and prepare or apply authorized changes with dry-run validation. Runs locally with your own Google Ads API credentials or an existing named connector.",
+    "developerName": "Channel47",
+    "category": "Productivity",
+    "capabilities": ["Read", "Write"],
+    "websiteURL": "https://channel47.dev",
+    "brandColor": "#4285F4",
+    "defaultPrompt": [
+      "Show the Google Ads accounts available to this connection.",
+      "Review my campaign performance for the last 30 days.",
+      "Prepare and validate my requested campaign changes."
+    ]
+  },
+  "mcpServers": "./.mcp.json"
+}

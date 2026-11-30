@@ -16,6 +16,7 @@ import { getCustomerId } from '../utils/validation.js';
  */
 export async function mutate(params) {
   const {
+    login_customer_id,
     operations,
     partial_failure = true,
     dry_run = true
@@ -33,7 +34,7 @@ export async function mutate(params) {
     return formatError(new Error('operations array is required and must contain at least one operation'));
   }
 
-  const customer = getCustomerClient(customer_id);
+  const customer = getCustomerClient(customer_id, login_customer_id);
   let response;
   let partialFailureErrors = [];
 

@@ -59,7 +59,7 @@ export async function runGaqlQuery(params = {}) {
       }
     }
 
-    const customer = getCustomerClient(customerId);
+    const customer = getCustomerClient(customerId, params.login_customer_id);
 
     // Execute query
     const startTime = Date.now();
