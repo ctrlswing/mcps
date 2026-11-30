@@ -21,6 +21,16 @@ describe('renderPrompt', () => {
 
     assert.ok(text.includes('123'));
     assert.ok(text.includes('quick health check'));
+    assert.ok(text.includes('LastSevenDays'));
+    assert.equal(text.includes('Last7Days'), false);
+  });
+
+  test('renders campaign comparison with valid date range enum', () => {
+    const result = renderPrompt('campaign_comparison', { account_id: '123' });
+    const text = result.messages[0].content.text;
+
+    assert.ok(text.includes('LastSevenDays'));
+    assert.equal(text.includes('Last7Days'), false);
   });
 
   test('applies default values for optional arguments', () => {

@@ -1,26 +1,29 @@
-# @ctrlswing/tiktok-ads-mcp
+# tiktok-ads-mcp (Archived)
+
+> **Archived:** This connector is no longer actively maintained or published under `@ctrlswing/*`. TikTok for Business now provides an official hosted MCP server with browser OAuth and full campaign writes. Active development in this repo is focused on [google-ads](../google-ads/) and [bing-ads](../bing-ads/).
 
 MCP server for TikTok Ads using the TikTok for Business API (`v1.3`).
 
-This server exposes four tools expected by ctrlswing TikTok workflows:
+This server exposes four tools:
 
 - `list_accounts`
 - `query`
 - `report`
 - `mutate`
 
-## Installation
-
-### Standalone
+## Running Locally from Source
 
 ```bash
-npx @ctrlswing/tiktok-ads-mcp@latest
+git clone https://github.com/ctrlswing/mcps.git
+cd mcps
+npm install
+node tiktok-ads/server/index.js
 ```
 
-### Claude Code
+### Claude Code (Local Source)
 
 ```bash
-claude mcp add tiktok-ads --env TIKTOK_ADS_ACCESS_TOKEN=<token> -- npx @ctrlswing/tiktok-ads-mcp@latest
+claude mcp add tiktok-ads --env TIKTOK_ADS_ACCESS_TOKEN=<token> -- node /path/to/mcps/tiktok-ads/server/index.js
 ```
 
 Or as JSON config:
@@ -29,8 +32,8 @@ Or as JSON config:
 {
   "mcpServers": {
     "tiktok-ads": {
-      "command": "npx",
-      "args": ["@ctrlswing/tiktok-ads-mcp@latest"],
+      "command": "node",
+      "args": ["/path/to/mcps/tiktok-ads/server/index.js"],
       "env": {
         "TIKTOK_ADS_ACCESS_TOKEN": "<token>",
         "TIKTOK_ADS_ADVERTISER_ID": "<advertiser id>"

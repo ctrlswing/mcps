@@ -120,7 +120,7 @@ Supports two operation formats:
 Entity types are auto-inferred from resource_name patterns for updates/removes.
 
 Asset Uploads:
-For IMAGE/VIDEO assets, use 'image_file_path' or 'video_file_path' with absolute file paths:
+For IMAGE assets, use 'image_file_path' with an absolute file path:
    { "entity": "asset", "operation": "create", "resource": { "name": "My Image", "type": "IMAGE", "image_file_path": "/path/to/image.jpg" } }
 
 - Tool automatically reads, validates, and base64-encodes the file

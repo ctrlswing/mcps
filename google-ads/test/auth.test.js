@@ -10,7 +10,7 @@
 
 import { test, describe, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert';
-import { validateEnvironment } from '../server/auth.js';
+import { validateEnvironment, initializeGoogleAdsClient } from '../server/auth.js';
 
 const originalEnv = { ...process.env };
 
@@ -61,7 +61,21 @@ describe('validateEnvironment', () => {
   });
 });
 
-// Mirror the resolution logic from auth.js:73
+describe('initializeGoogleAdsClient', () => {
+  test('initializes with empty string developer_token when env var is omitted', () => {
+    delete process.env.GOOGLE_ADS_DEVELOPER_TOKEN;
+    process.env.GOOGLE_ADS_CLIENT_ID = 'test-client-id';
+    process.env.GOOGLE_ADS_CLIENT_SECRET = 'test-client-secret';
+    process.env.GOOGLE_ADS_REFRESH_TOKEN = 'test-refresh-token';
+
+    const client = initializeGoogleAdsClient();
+    assert.strictEqual(client.options.client_id, 'test-client-id');
+    assert.strictEqual(client.options.client_secret, 'test-client-secret');
+    assert.strictEqual(client.options.developer_token, '');
+  });
+});
+
+// Mirror the resolution logic from auth.js:75
 function resolveLoginCustomerId(override) {
   return override || process.env.GOOGLE_ADS_LOGIN_CUSTOMER_ID;
 }

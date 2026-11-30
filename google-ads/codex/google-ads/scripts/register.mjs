@@ -54,7 +54,7 @@ export function registerPlugin(personalDirectory = homedir()) {
   return { marketplaceName: marketplace.name, root };
 }
 
-if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
   try {
     const result = registerPlugin();
     console.log(`Registered google-ads in ${result.marketplaceName}. Source: ${result.root}`);

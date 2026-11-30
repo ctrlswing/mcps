@@ -1,27 +1,22 @@
-# @ctrlswing/meta-ads-mcp
+# meta-ads-mcp (Archived)
+
+> **Archived:** This connector is no longer actively maintained or published under `@ctrlswing/*`. Meta now provides an official hosted MCP server (`https://mcp.facebook.com/ads`) with browser OAuth and paused-by-default write guardrails. Active development in this repo is focused on [google-ads](../google-ads/) and [bing-ads](../bing-ads/).
 
 MCP server for Meta Ads (Facebook + Instagram) using the Graph API (`v25.0`).
 
-This server exposes three tools expected by ctrlswing Meta workflows:
+This server exposes three tools:
 
 - `list_accounts`
 - `query`
 - `mutate`
 
-## Installation
-
-### Standalone
+## Running Locally from Source
 
 ```bash
-npx @ctrlswing/meta-ads-mcp@latest
-```
-
-### Monorepo Development
-
-```bash
+git clone https://github.com/ctrlswing/mcps.git
 cd mcps
 npm install
-npm run test
+node meta-ads/server/index.js
 ```
 
 ## Configuration

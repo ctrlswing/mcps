@@ -1,6 +1,6 @@
 {
   "name": "google-ads",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Query Google Ads, inspect accounts, and validate campaign changes with ctrlswing's Google Ads MCP server.",
   "author": {
     "name": "ctrlswing",

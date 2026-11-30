@@ -24,16 +24,17 @@ Quick reference for Google Ads metrics available through the MCP server.
 | Metric | Description | Notes |
 |--------|-------------|-------|
 | `conversions` | Number of conversions | May include view-through |
-| `conversions_value` | Total conversion value | In account currency (micros) |
-| `cost_per_conversion` | Average CPA | cost / conversions (micros) |
+| `conversions_value` | Total conversion value | In account currency (NOT micros) |
+| `cost_per_conversion` | Average CPA | In micros (divide by 1,000,000 for currency) |
 | `conversion_rate` | Conversion rate | conversions / clicks |
 | `value_per_conversion` | Avg conversion value | conversions_value / conversions |
 
 ## ROAS Calculation
 
 ```
-ROAS = conversions_value / cost_micros
+ROAS = conversions_value / (cost_micros / 1_000_000)
 ```
+- `conversions_value` is already in account currency units, whereas `cost_micros` is in micros (millionths)
 - ROAS of 1.0 = break even
 - ROAS of 3.0 = $3 revenue per $1 spent
 
@@ -91,12 +92,12 @@ Conv Rate = (conversions / clicks) * 100
 
 ### ROAS
 ```
-ROAS = (conversions_value / cost_micros)
+ROAS = conversions_value / (cost_micros / 1_000_000)
 ```
 
 ## Micros Conversion
 
-All monetary values in micros:
+Cost fields (`cost_micros`, `average_cpc`, `average_cpm`, `cost_per_conversion`) are in micros (conversion value fields like `conversions_value` are already in account currency):
 | Dollars | Micros |
 |---------|--------|
 | $0.01 | 10,000 |
@@ -113,5 +114,5 @@ All monetary values in micros:
 
 ## More Information
 
-- [Metrics Reference](https://developers.google.com/google-ads/api/fields/v15/metrics)
-- [Segments Reference](https://developers.google.com/google-ads/api/fields/v15/segments)
+- [Metrics Reference](https://developers.google.com/google-ads/api/fields/latest/metrics)
+- [Segments Reference](https://developers.google.com/google-ads/api/fields/latest/segments)

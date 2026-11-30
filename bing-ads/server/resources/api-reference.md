@@ -41,7 +41,9 @@ Content API endpoints use:
 ## Tool Endpoint Mapping
 
 - `list_accounts` -> `POST /CustomerManagement/v13/AccountsInfo/Query`
+- `list_stores` -> `POST /CampaignManagement/v13/BMCStores/QueryByCustomerId`
 - `list_products` -> `GET /shopping/v9.1/bmc/{storeId}/products`
+- `get_editorial_reasons` -> `POST /CampaignManagement/v13/EditorialReasons/QueryByIds`
 - `query` campaigns -> `POST /CampaignManagement/v13/Campaigns/QueryByAccountId`
 - `query` ad_groups -> `POST /CampaignManagement/v13/AdGroups/QueryByCampaignId`
 - `query` keywords -> `POST /CampaignManagement/v13/Keywords/QueryByAdGroupId`

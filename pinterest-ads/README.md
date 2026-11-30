@@ -1,28 +1,23 @@
-# @ctrlswing/pinterest-ads-mcp
+# pinterest-ads-mcp (Parked)
+
+> **Parked:** This connector is kept for reference only and is not actively maintained or published under `@ctrlswing/*`. Active development in this repo is focused on [google-ads](../google-ads/) and [bing-ads](../bing-ads/).
 
 MCP server for Pinterest Ads using the Pinterest REST API (`v5`).
 
-This server exposes four tools expected by ctrlswing Pinterest workflows:
+This server exposes four tools:
 
 - `list_accounts`
 - `query`
 - `analytics`
 - `mutate`
 
-## Installation
-
-### Standalone
+## Running Locally from Source
 
 ```bash
-npx @ctrlswing/pinterest-ads-mcp@latest
-```
-
-### Monorepo Development
-
-```bash
+git clone https://github.com/ctrlswing/mcps.git
 cd mcps
 npm install
-npm run test
+node pinterest-ads/server/index.js
 ```
 
 ## Configuration
@@ -67,7 +62,7 @@ warning when that happens because it cannot persist the new value; update
 claude mcp add pinterest-ads \
   --env PINTEREST_ADS_ACCESS_TOKEN=<token> \
   --env PINTEREST_ADS_AD_ACCOUNT_ID=<ad-account-id> \
-  -- npx @ctrlswing/pinterest-ads-mcp@latest
+  -- node /path/to/mcps/pinterest-ads/server/index.js
 ```
 
 Or as JSON config:
@@ -76,8 +71,8 @@ Or as JSON config:
 {
   "mcpServers": {
     "pinterest-ads": {
-      "command": "npx",
-      "args": ["@ctrlswing/pinterest-ads-mcp@latest"],
+      "command": "node",
+      "args": ["/path/to/mcps/pinterest-ads/server/index.js"],
       "env": {
         "PINTEREST_ADS_ACCESS_TOKEN": "<token>",
         "PINTEREST_ADS_AD_ACCOUNT_ID": "<ad-account-id>"

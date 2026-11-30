@@ -18,7 +18,7 @@ Built by Jackson Dean at [ctrlswing](https://ctrlswing.com) — agent-native wor
 
 ### Codex Plugin
 
-The [Google Ads Codex plugin](./codex/google-ads/) packages this MCP server with account-routing and reporting instructions. It uses the published npm runtime or an existing named connector and keeps credentials outside the package. See the [plugin setup guide](./codex/google-ads/README.md) for installation and sharing.
+The [Google Ads Codex plugin](https://github.com/ctrlswing/mcps/tree/main/google-ads/codex/google-ads) packages this MCP server with account-routing and reporting instructions. It uses the published npm runtime or an existing named connector and keeps credentials outside the package. See the [plugin setup guide](https://github.com/ctrlswing/mcps/blob/main/google-ads/codex/google-ads/README.md) for installation and sharing.
 
 Build a shareable ZIP from this directory with `python3 scripts/package-codex-plugin.py`.
 
@@ -126,12 +126,9 @@ Execute write operations using GoogleAdsService.Mutate.
   "customer_id": "1234567890",
   "operations": [
     {
-      "campaignOperation": {
-        "update": {
-          "resourceName": "customers/1234567890/campaigns/123",
-          "status": "PAUSED"
-        },
-        "updateMask": "status"
+      "update": {
+        "resource_name": "customers/1234567890/campaigns/123",
+        "status": "PAUSED"
       }
     }
   ],

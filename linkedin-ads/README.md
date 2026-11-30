@@ -1,34 +1,29 @@
-# @ctrlswing/linkedin-ads-mcp
+# linkedin-ads-mcp (Parked)
+
+> **Parked:** This connector is kept for reference only and is not actively maintained or published under `@ctrlswing/*`. Active development in this repo is focused on [google-ads](../google-ads/) and [bing-ads](../bing-ads/).
 
 MCP server for LinkedIn Ads using the LinkedIn Marketing API (versioned REST, default `LinkedIn-Version: 202605`).
 
-This server exposes four tools expected by ctrlswing LinkedIn workflows:
+This server exposes four tools:
 
 - `list_accounts`
 - `query`
 - `analytics`
 - `mutate`
 
-## Installation
-
-### Standalone
+## Running Locally from Source
 
 ```bash
-npx @ctrlswing/linkedin-ads-mcp@latest
-```
-
-### Monorepo Development
-
-```bash
+git clone https://github.com/ctrlswing/mcps.git
 cd mcps
 npm install
-npm run test
+node linkedin-ads/server/index.js
 ```
 
-### Claude Code
+### Claude Code (Local Source)
 
 ```bash
-claude mcp add linkedin-ads --env LINKEDIN_ADS_ACCESS_TOKEN=<token> -- npx @ctrlswing/linkedin-ads-mcp@latest
+claude mcp add linkedin-ads --env LINKEDIN_ADS_ACCESS_TOKEN=<token> -- node /path/to/mcps/linkedin-ads/server/index.js
 ```
 
 Or as JSON config:
@@ -37,8 +32,8 @@ Or as JSON config:
 {
   "mcpServers": {
     "linkedin-ads": {
-      "command": "npx",
-      "args": ["@ctrlswing/linkedin-ads-mcp@latest"],
+      "command": "node",
+      "args": ["/path/to/mcps/linkedin-ads/server/index.js"],
       "env": {
         "LINKEDIN_ADS_ACCESS_TOKEN": "<token>"
       }

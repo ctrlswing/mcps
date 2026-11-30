@@ -11,7 +11,7 @@ export const PROMPT_TEMPLATES = {
     ],
     template: `Run a Bing Ads quick health check for account {{account_id}}:
 
-1. Pull campaign report for Yesterday and Last7Days.
+1. Pull campaign report for Yesterday and LastSevenDays.
 2. Compare spend, clicks, and conversions for anomalies.
 3. Flag campaigns with spend > 0 and conversions = 0.
 4. Highlight campaigns with sudden drop in impressions.
@@ -53,7 +53,7 @@ export const PROMPT_TEMPLATES = {
     ],
     template: `Compare Bing Ads campaigns for account {{account_id}}:
 
-1. Pull campaign report for Last7Days and Last30Days.
+1. Pull campaign report for LastSevenDays and Last30Days.
 2. Rank campaigns by spend, conversions, and efficiency.
 3. Identify over-spending campaigns with weak conversion rate.
 4. Identify high-performing campaigns to scale.

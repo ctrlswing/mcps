@@ -69,7 +69,7 @@ Query entity data from Campaign Management API.
 - `customer_id` (string, optional): Customer ID
 - `campaign_id` (string): Required when querying `ad_groups`
 - `ad_group_id` (string): Required when querying `keywords` or `ads`
-- `campaign_type` (string, optional): Filter campaigns by type. When omitted, queries all supported types (`Search`, `Shopping`, `DynamicSearchAds`, `Audience`, `Hotel`, `PerformanceMax`, `App`)
+- `campaign_type` (string, optional): Filter campaigns by type. When omitted, defaults to `Search`, `Shopping`, `DynamicSearchAds`, `Audience`, and `PerformanceMax` (pass `Hotel` or `App` explicitly to query those types)
 
 **Example:**
 ```json
