@@ -6,6 +6,7 @@
  */
 
 import { transformImageAssetResource } from './image-asset.js';
+import { extractGoogleAdsErrorDetails } from './response-format.js';
 
 export const MAX_OPERATIONS_PER_PROPOSAL = 100;
 
@@ -69,6 +70,7 @@ export const RESOURCE_PATH_TO_ENTITY = {
   'adGroupAds': 'ad_group_ad',
   'adGroupAdLabels': 'ad_group_ad_label',
   'adGroupAssets': 'ad_group_asset',
+  'adGroupAssetSets': 'ad_group_asset_set',
   'adGroupBidModifiers': 'ad_group_bid_modifier',
   'adGroupCriteria': 'ad_group_criterion',
   'adGroupCriterionCustomizers': 'ad_group_criterion_customizer',
@@ -99,6 +101,7 @@ export const RESOURCE_PATH_TO_ENTITY = {
   'customConversionGoals': 'custom_conversion_goal',
   // Account / customer level
   'customerAssets': 'customer_asset',
+  'customerAssetSets': 'customer_asset_set',
   'customerConversionGoals': 'customer_conversion_goal',
   'customerCustomizers': 'customer_customizer',
   'customerLabels': 'customer_label',
@@ -506,21 +509,21 @@ export function extractIdFromResourceName(resourceName) {
 }
 
 /**
- * Extract normalized error entries from response.partial_failure_error.
+ * Extract normalized, credential-redacted error entries from response.partial_failure_error.
+ * Uses the shared error normalizer so partial failures and thrown errors apply the exact
+ * same redaction and location extraction.
  * @param {Object|null|undefined} partialFailureError
  * @returns {Array<Object>}
  */
 export function extractPartialFailureErrors(partialFailureError) {
   if (!partialFailureError) return [];
-  const errorDetails = partialFailureError.errors || partialFailureError.details || [];
-  return errorDetails.map(error => {
-    const fieldPath = error.location?.field_path_elements?.map(e => e.field_name).join('.') || null;
-    return {
-      message: error.message || error.error_message || JSON.stringify(error),
-      error_code: error.error_code || error.code,
-      operation_index: error.location?.field_path_elements?.[0]?.index ?? -1,
-      field_path: fieldPath,
-      trigger: error.trigger?.string_value || null,
-    };
-  });
+  const rawList = partialFailureError.errors || partialFailureError.details || [];
+  if (!Array.isArray(rawList) || rawList.length === 0) return [];
+  return extractGoogleAdsErrorDetails({ errors: rawList }).map(entry => ({
+    message: entry.message,
+    ...(entry.error_code !== undefined ? { error_code: entry.error_code } : {}),
+    operation_index: entry.operation_index ?? -1,
+    field_path: entry.field_path ?? null,
+    trigger: entry.trigger ?? null,
+  }));
 }

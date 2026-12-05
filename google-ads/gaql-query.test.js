@@ -263,7 +263,8 @@ describe('runGaqlQuery', () => {
     assert.ok(parsed.metadata.warnings.some(w => w.includes('4096 byte cap')));
   });
 
-  test('always returns at least 1 row when a single row exceeds the byte cap while keeping query_truncated honest', async () => {
+  test('enforces byte cap strictly on row 0 too (both multi-row and single oversized row) with bounded diagnostic', async () => {
+    // 1. Multi-row where row 0 alone exceeds cap
     const hugeRows = [
       { campaign: { id: '1', name: 'y'.repeat(2000) } },
       { campaign: { id: '2', name: 'z'.repeat(2000) } },
@@ -278,11 +279,33 @@ describe('runGaqlQuery', () => {
       deps
     );
 
-    const parsed = JSON.parse(res.content[0].text);
-    assert.equal(parsed.data.rows.length, 1);
+    const rawText = res.content[0].text;
+    assert.ok(Buffer.byteLength(rawText, 'utf8') <= 1500, `Expected <= 1500 bytes, got ${Buffer.byteLength(rawText, 'utf8')}`);
+    const parsed = JSON.parse(rawText);
+    assert.equal(parsed.data.rows.length, 0);
     assert.equal(parsed.metadata.rows_fetched, 2);
     assert.equal(parsed.metadata.query_truncated, true);
     assert.equal(parsed.metadata.truncation_reason, 'byte_limit');
+    assert.ok(parsed.metadata.first_row_bytes > 1500);
+    assert.ok(parsed.metadata.warnings.some(w => /Narrow SELECT fields/i.test(w)));
+
+    // 2. Single oversized row (>64 KB) must NEVER return query_truncated=false or exceed 64 KB
+    const singleWideRow = [{ campaign: { id: '1', name: 'w'.repeat(70000) } }];
+    const singleRes = await runGaqlQuery(
+      { customer_id: '1234567890', query: 'SELECT campaign.id, campaign.name FROM campaign', limit: 10 },
+      createMockRoutingDeps({ query: async () => singleWideRow })
+    );
+    const singleRaw = singleRes.content[0].text;
+    assert.ok(
+      Buffer.byteLength(singleRaw, 'utf8') <= 65536,
+      `Single oversized row exceeded 64KB cap: ${Buffer.byteLength(singleRaw, 'utf8')}`
+    );
+    const singleParsed = JSON.parse(singleRaw);
+    assert.equal(singleParsed.data.rows.length, 0);
+    assert.equal(singleParsed.metadata.rows_fetched, 1);
+    assert.equal(singleParsed.metadata.query_truncated, true);
+    assert.equal(singleParsed.metadata.truncation_reason, 'byte_limit');
+    assert.ok(singleParsed.metadata.first_row_bytes >= 70000);
   });
 
   test('reports accurate truncation at 10,000 cap without fetching 10,001', async () => {

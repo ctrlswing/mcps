@@ -356,6 +356,65 @@ describe('Account resolver 4-step routing', () => {
     assert.equal(discoveryCalls, 2); // initial + 1 refresh
     assert.equal(opCalls, 1); // does not loop
   });
+
+  test('step 2: refuses immediately when preferred GOOGLE_ADS_LOGIN_CUSTOMER_ID returns PERMISSION_DENIED (does NOT fall through to another MCC)', async () => {
+    process.env.GOOGLE_ADS_LOGIN_CUSTOMER_ID = '1111111111';
+    let listCalled = 0;
+
+    await assert.rejects(
+      () => resolveCustomerRouting(
+        { customerId: '5555555555' },
+        {
+          listAccessibleCustomers: async () => {
+            listCalled++;
+            return { resource_names: ['customers/1111111111', 'customers/2222222222'] };
+          },
+          createCustomerClient: (cid) => ({
+            query: async () => {
+              if (cid === '1111111111') {
+                const err = new Error('PERMISSION_DENIED on preferred MCC');
+                err.code = 7;
+                throw err;
+              }
+              return [
+                { customer_client: { id: '2222222222', descriptive_name: 'Other MCC', manager: true, status: 'ENABLED', level: 0 } },
+                { customer_client: { id: '5555555555', descriptive_name: 'Client', manager: false, status: 'ENABLED', level: 1 } },
+              ];
+            },
+          }),
+        }
+      ),
+      /Permission denied while checking preferred GOOGLE_ADS_LOGIN_CUSTOMER_ID 1111111111/
+    );
+    assert.equal(listCalled, 0, 'Must NOT fall through to wider discovery after preferred-MCC permission error');
+  });
+
+  test('step 3: refuses when another accessible root fails discovery so ambiguity cannot be concealed', async () => {
+    await assert.rejects(
+      () => resolveCustomerRouting(
+        { customerId: '5555555555' },
+        {
+          listAccessibleCustomers: async () => ({
+            resource_names: ['customers/1000000000', 'customers/2000000000'],
+          }),
+          createCustomerClient: (cid) => ({
+            query: async () => {
+              if (cid === '1000000000') {
+                return [
+                  { customer_client: { id: '1000000000', descriptive_name: 'Agency Alpha', manager: true, status: 'ENABLED', level: 0 } },
+                  { customer_client: { id: '5555555555', descriptive_name: 'Client', manager: false, status: 'ENABLED', level: 1 } },
+                ];
+              }
+              const err = new Error('PERMISSION_DENIED on second MCC');
+              err.code = 7;
+              throw err;
+            },
+          }),
+        }
+      ),
+      /Could not safely resolve login_customer_id.*failed roots: 2000000000.*Found candidate MCC 1000000000/
+    );
+  });
 });
 
 describe('list_accounts rebuilt on listAccessibleCustomers', () => {

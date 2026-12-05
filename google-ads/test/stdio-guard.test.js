@@ -9,7 +9,7 @@ import { installStdioLoggingGuard, checkNodeVersion } from '../server/index.js';
 const serverEntry = resolve(dirname(fileURLToPath(import.meta.url)), '../server/index.js');
 
 describe('Stdio logging guard', () => {
-  test('redirects console.log, console.info, and console.debug to console.error', () => {
+  test('redirects console.log, console.info, and console.debug to console.error and redacts secrets inside raw objects', () => {
     const stderrMessages = [];
     const fakeConsole = {
       log: () => { throw new Error('stdout log should not be called'); },
@@ -23,12 +23,22 @@ describe('Stdio logging guard', () => {
     fakeConsole.log('hello', 1);
     fakeConsole.info('info', 2);
     fakeConsole.debug('debug', 3);
+    // Simulate library console.log(err) containing Bearer / refresh tokens inside a nested object
+    fakeConsole.log({
+      message: 'Auth failed with Bearer SYNTHETIC_TEST_TOKEN',
+      config: { refresh_token: '1//0gFAKE_REFRESH_TOKEN', client_secret: 'GOCSPX-FAKE_SECRET_VAL' },
+    });
 
-    assert.deepEqual(stderrMessages, [
-      ['hello', 1],
-      ['info', 2],
-      ['debug', 3],
+    assert.deepEqual(stderrMessages.slice(0, 3), [
+      ['hello 1'],
+      ['info 2'],
+      ['debug 3'],
     ]);
+    const loggedObj = stderrMessages[3][0];
+    assert.equal(loggedObj.includes('SYNTHETIC_TEST_TOKEN'), false);
+    assert.equal(loggedObj.includes('1//0gFAKE_REFRESH_TOKEN'), false);
+    assert.equal(loggedObj.includes('GOCSPX-FAKE_SECRET_VAL'), false);
+    assert.match(loggedObj, /\[REDACTED\]/);
   });
 
   test('server startup writes missing-env errors to stderr and nothing to stdout', () => {

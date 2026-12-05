@@ -180,22 +180,28 @@ export function flattenRow(row, prefix = '') {
 }
 
 /**
- * Fit flattened rows within a serialized response byte budget on row boundaries.
- * Always keeps at least 1 row if rows are non-empty so single wide rows remain inspectable.
+ * Fit flattened rows strictly within a serialized response byte budget on row boundaries.
+ * Enforces the budget on row 0 as well so a single oversized row never silently exceeds
+ * maxBytes or reports query_truncated=false.
  *
  * @param {Array<Object>} flattenedRows
  * @param {number} maxBytes
  * @param {number} envelopeOverheadBytes
- * @returns {{ rows: Array<Object>, truncatedByBytes: boolean }}
+ * @returns {{ rows: Array<Object>, truncatedByBytes: boolean, firstRowBytes: number | null }}
  */
 function capRowsToByteBudget(flattenedRows, maxBytes, envelopeOverheadBytes) {
   const rows = [];
   let usedBytes = envelopeOverheadBytes;
   let truncatedByBytes = false;
+  let firstRowBytes = null;
 
   for (let i = 0; i < flattenedRows.length; i++) {
-    const rowBytes = Buffer.byteLength(JSON.stringify(flattenedRows[i]), 'utf8') + (rows.length > 0 ? 1 : 0);
-    if (rows.length > 0 && usedBytes + rowBytes > maxBytes) {
+    const rawRowBytes = Buffer.byteLength(JSON.stringify(flattenedRows[i]), 'utf8');
+    if (i === 0) {
+      firstRowBytes = rawRowBytes;
+    }
+    const rowBytes = rawRowBytes + (rows.length > 0 ? 1 : 0);
+    if (usedBytes + rowBytes > maxBytes) {
       truncatedByBytes = true;
       break;
     }
@@ -203,7 +209,7 @@ function capRowsToByteBudget(flattenedRows, maxBytes, envelopeOverheadBytes) {
     usedBytes += rowBytes;
   }
 
-  return { rows, truncatedByBytes };
+  return { rows, truncatedByBytes, firstRowBytes };
 }
 
 /**
@@ -247,6 +253,7 @@ export async function runGaqlQuery(params = {}, _deps = {}) {
       {
         customerId,
         explicitLoginCustomerId: params.login_customer_id,
+        credentials: _deps.credentials,
       },
       (customer) => customer.query(finalQuery),
       _deps
@@ -272,7 +279,7 @@ export async function runGaqlQuery(params = {}, _deps = {}) {
 
     // Measure worst-case JSON envelope overhead (with fields + metadata + truncation warning)
     const sampleEnvelope = formatSuccess({
-      summary: `Query returned ${rowsFetched} rows (truncated at ${maxResponseBytes} byte cap; ${rowsFetched} fetched) in ${executionTime}ms`,
+      summary: `Query fetched ${rowsFetched} rows, but row 1 (999999999 bytes) exceeded the ${maxResponseBytes} byte cap (0 rows returned) in ${executionTime}ms`,
       data: { rows: [], fields },
       metadata: {
         customer_id: customerId,
@@ -285,38 +292,48 @@ export async function runGaqlQuery(params = {}, _deps = {}) {
         limit_applied: effectiveLimit,
         query_truncated: true,
         truncation_reason: 'byte_limit',
+        first_row_bytes: 999999999,
         response_bytes: maxResponseBytes,
         max_response_bytes: maxResponseBytes,
         query_preview: queryPreview,
         warnings: [
-          `Response truncated at ${maxResponseBytes} byte cap (returning ${rowsFetched} of ${rowsFetched} fetched rows). Narrow SELECT fields, add WHERE filters, or reduce LIMIT.`
+          `Row 1 alone is 999999999 bytes, exceeding the ${maxResponseBytes}-byte response cap (0 of ${rowsFetched} fetched rows returned). Narrow SELECT fields (omit large text/JSON columns) or raise GOOGLE_ADS_MCP_MAX_QUERY_BYTES.`
         ],
       },
     });
     const envelopeOverheadBytes = Buffer.byteLength(sampleEnvelope.content[0].text, 'utf8');
 
-    const { rows: data, truncatedByBytes } = capRowsToByteBudget(
+    const { rows: data, truncatedByBytes, firstRowBytes } = capRowsToByteBudget(
       flattenedRows,
       maxResponseBytes,
       envelopeOverheadBytes
     );
 
     const rowCount = data.length;
+    const zeroRowsFit = truncatedByBytes && rowCount === 0 && rowsFetched > 0;
     const queryTruncated = truncatedByRowLimit || truncatedByBytes;
     const truncationReason = truncatedByBytes
       ? 'byte_limit'
       : (truncatedByRowLimit ? 'row_limit' : null);
 
     const warnings = [];
-    if (truncatedByBytes) {
+    if (zeroRowsFit) {
+      warnings.push(
+        `Row 1 alone is ${firstRowBytes} bytes, exceeding the ${maxResponseBytes}-byte response cap ` +
+        `(0 of ${rowsFetched} fetched rows returned). Narrow SELECT fields (omit large text/JSON columns) ` +
+        `or raise GOOGLE_ADS_MCP_MAX_QUERY_BYTES.`
+      );
+    } else if (truncatedByBytes) {
       warnings.push(
         `Response truncated at ${maxResponseBytes} byte cap (returning ${rowCount} of ${rowsFetched} fetched rows). Narrow SELECT fields, add WHERE filters, or reduce LIMIT.`
       );
     }
 
-    const summary = truncatedByBytes
-      ? `Query returned ${rowCount} of ${rowsFetched} fetched rows (truncated at ${maxResponseBytes} byte cap) in ${executionTime}ms`
-      : `Query returned ${rowCount} row${rowCount !== 1 ? 's' : ''} in ${executionTime}ms`;
+    const summary = zeroRowsFit
+      ? `Query fetched ${rowsFetched} row${rowsFetched !== 1 ? 's' : ''}, but row 1 (${firstRowBytes} bytes) exceeded the ${maxResponseBytes}-byte response cap (0 rows returned) in ${executionTime}ms`
+      : truncatedByBytes
+        ? `Query returned ${rowCount} of ${rowsFetched} fetched rows (truncated at ${maxResponseBytes} byte cap) in ${executionTime}ms`
+        : `Query returned ${rowCount} row${rowCount !== 1 ? 's' : ''} in ${executionTime}ms`;
 
     const buildResponse = (responseBytes) => formatSuccess({
       summary,
@@ -335,6 +352,7 @@ export async function runGaqlQuery(params = {}, _deps = {}) {
         limit_applied: effectiveLimit,
         query_truncated: queryTruncated,
         truncation_reason: truncationReason,
+        ...(zeroRowsFit ? { first_row_bytes: firstRowBytes } : {}),
         response_bytes: responseBytes,
         max_response_bytes: maxResponseBytes,
         query_preview: queryPreview,

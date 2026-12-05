@@ -352,7 +352,11 @@ export async function discoverAccessibleHierarchies({
       cache.preferredHierarchies.set(rootId, { accounts, fetchedAt: Date.now() });
     } catch (error) {
       const msg = redactSecrets(error?.message || String(error));
-      failedRoots.push({ id: rootId, error: msg });
+      failedRoots.push({
+        id: rootId,
+        error: msg,
+        isPermissionError: isPermissionError(error),
+      });
     }
   });
 
@@ -433,6 +437,7 @@ export async function resolveLoginCustomerId({
   const now = Date.now();
 
   // Step 2: Preferred GOOGLE_ADS_LOGIN_CUSTOMER_ID env var (check its hierarchy first in 1 query)
+  let preferredFailure = null;
   if (preferredLoginCustomerId) {
     const preferredId = normalizeCustomerId(preferredLoginCustomerId, 'GOOGLE_ADS_LOGIN_CUSTOMER_ID');
     let preferredAccounts = null;
@@ -454,11 +459,32 @@ export async function resolveLoginCustomerId({
           fetchedAt: Date.now(),
         });
       } catch (err) {
-        // Preferred MCC check failed; fall through to wider accessible-customer discovery
-        console.error(
-          `Preferred login_customer_id ${preferredId} hierarchy check failed; falling back to discovery:`,
-          redactSecrets(err?.message || String(err))
-        );
+        // Invalidate cached preferred hierarchy so subsequent calls do not rely on stale entries
+        cache.preferredHierarchies.delete(preferredId);
+        const redactedMsg = redactSecrets(err?.message || String(err));
+
+        if (isPermissionError(err)) {
+          // Do NOT silently fall through to another MCC when the preferred MCC denies permission
+          cache.fullDiscovery = null;
+          const wrapped = new Error(
+            `Permission denied while checking preferred GOOGLE_ADS_LOGIN_CUSTOMER_ID ${preferredId} for customer ${targetId}: ` +
+            `${redactedMsg}. Refusing to fall back to another MCC automatically — pass login_customer_id explicitly ` +
+            `or update GOOGLE_ADS_LOGIN_CUSTOMER_ID.`
+          );
+          if (err && typeof err === 'object') {
+            if (err.errors) wrapped.errors = err.errors;
+            if (err.code !== undefined) wrapped.code = err.code;
+            wrapped.cause = err;
+          }
+          throw wrapped;
+        }
+
+        // Non-permission failure: record so wider discovery does not conceal ambiguity
+        preferredFailure = {
+          id: preferredId,
+          error: redactedMsg,
+          isPermissionError: false,
+        };
       }
     }
 
@@ -485,17 +511,6 @@ export async function resolveLoginCustomerId({
     const { topLevelManagersForAccount, accountInfoById } = analyzeHierarchies(discovery.hierarchies);
     const candidateMccs = topLevelManagersForAccount.get(targetId) || [];
 
-    if (candidateMccs.length === 1) {
-      return {
-        found: true,
-        result: {
-          loginCustomerId: candidateMccs[0],
-          source: 'hierarchy',
-          fromCache: discovery.fromCache,
-        },
-      };
-    }
-
     if (candidateMccs.length > 1) {
       const candidateDescriptions = candidateMccs.map(id => {
         const info = accountInfoById.get(id);
@@ -505,6 +520,38 @@ export async function resolveLoginCustomerId({
         `Ambiguous login_customer_id for customer ${targetId}: reachable from multiple top-level MCCs: ` +
         `${candidateDescriptions.join(', ')}. Pass login_customer_id explicitly to select one.`
       );
+    }
+
+    const unresolvedRoots = [...discovery.failedRoots];
+    if (
+      preferredFailure &&
+      !discovery.hierarchies.has(preferredFailure.id) &&
+      !unresolvedRoots.some(r => r.id === preferredFailure.id)
+    ) {
+      unresolvedRoots.push(preferredFailure);
+    }
+
+    // If any accessible root failed inspection, we cannot guarantee uniqueness (an uninspected
+    // root could be a second MCC managing targetId, or a revoked/denied hierarchy).
+    if (unresolvedRoots.length > 0) {
+      return {
+        found: false,
+        incomplete: true,
+        unresolvedRoots,
+        candidateMccs,
+        discovery,
+      };
+    }
+
+    if (candidateMccs.length === 1) {
+      return {
+        found: true,
+        result: {
+          loginCustomerId: candidateMccs[0],
+          source: 'hierarchy',
+          fromCache: discovery.fromCache,
+        },
+      };
     }
 
     // Step 4: Direct access to the customer
@@ -519,20 +566,39 @@ export async function resolveLoginCustomerId({
       };
     }
 
-    return { found: false, discovery };
+    return { found: false, incomplete: false, unresolvedRoots: [], candidateMccs, discovery };
   };
 
-  const firstAttempt = await evaluateDiscovery(forceRefresh);
-  if (firstAttempt.found) {
-    return firstAttempt.result;
+  let attempt = await evaluateDiscovery(forceRefresh);
+  if (attempt.found) {
+    return attempt.result;
   }
 
   // If the first attempt came from a stale cache, refresh once before failing
-  if (firstAttempt.discovery.fromCache && !forceRefresh) {
-    const refreshedAttempt = await evaluateDiscovery(true);
-    if (refreshedAttempt.found) {
-      return refreshedAttempt.result;
+  if (attempt.discovery.fromCache && !forceRefresh) {
+    attempt = await evaluateDiscovery(true);
+    if (attempt.found) {
+      return attempt.result;
     }
+  }
+
+  if (attempt.incomplete && attempt.unresolvedRoots.length > 0) {
+    const failedSummary = attempt.unresolvedRoots
+      .map(r => `${r.id} (${r.error})`)
+      .join('; ');
+    const foundHint = attempt.candidateMccs.length === 1
+      ? ` Found candidate MCC ${attempt.candidateMccs[0]}, but uniqueness cannot be verified because some accessible accounts failed inspection.`
+      : '';
+    const hasPerm = attempt.unresolvedRoots.some(r => r.isPermissionError);
+    const err = new Error(
+      `Could not safely resolve login_customer_id for customer ${targetId}: ` +
+      `${hasPerm ? 'permission error during account discovery' : 'incomplete account discovery'} ` +
+      `(failed roots: ${failedSummary}).${foundHint} Pass login_customer_id explicitly to select a route.`
+    );
+    if (hasPerm) {
+      err.code = 7;
+    }
+    throw err;
   }
 
   throw new Error(

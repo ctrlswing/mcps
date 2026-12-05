@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { formatWithOptions } from 'node:util';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import {
@@ -57,7 +58,10 @@ export function checkNodeVersion(versionString = process.versions.node) {
  * @param {Console} [targetConsole=console]
  */
 export function installStdioLoggingGuard(targetConsole = console) {
-  const toStderr = (...args) => targetConsole.error(...args);
+  const toStderr = (...args) => {
+    const formatted = formatWithOptions({ depth: 4, breakLength: Infinity }, ...args);
+    targetConsole.error(redactSecrets(formatted));
+  };
   targetConsole.log = toStderr;
   targetConsole.info = toStderr;
   targetConsole.debug = toStderr;

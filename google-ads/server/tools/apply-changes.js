@@ -52,12 +52,14 @@ export async function applyChanges(params = {}, _deps = {}) {
       ? await _deps.resolveRouting({
           customerId,
           explicitLoginCustomerId: params.login_customer_id,
+          credentials: _deps.credentials,
           forceRefresh: false,
         })
       : await resolveCustomerRouting(
           {
             customerId,
             explicitLoginCustomerId: params.login_customer_id,
+            credentials: _deps.credentials,
             forceRefresh: false,
           },
           _deps
@@ -75,7 +77,7 @@ export async function applyChanges(params = {}, _deps = {}) {
     });
 
     const createClient = _deps.createCustomerClient || getCustomerClient;
-    const customer = createClient(customerId, resolution.loginCustomerId);
+    const customer = createClient(customerId, resolution.loginCustomerId, _deps.credentials);
 
     const response = await customer.mutateResources(normalizedOps, {
       partial_failure: partialFailure,

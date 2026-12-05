@@ -106,16 +106,23 @@ export function extractGoogleAdsErrorDetails(error) {
     }
 
     const fieldPathElements = item?.location?.field_path_elements;
-    const fieldPath = Array.isArray(fieldPathElements) && fieldPathElements.length > 0
+    const computedFieldPath = Array.isArray(fieldPathElements) && fieldPathElements.length > 0
       ? fieldPathElements.map(e => (e.index !== undefined && e.index !== null ? `${e.field_name}[${e.index}]` : e.field_name)).join('.')
       : undefined;
-    const operationIndex = fieldPathElements?.[0]?.index;
+    const fieldPath = computedFieldPath
+      || (typeof item?.field_path === 'string' && item.field_path ? item.field_path : undefined);
+    const computedOpIndex = fieldPathElements?.[0]?.index;
+    const operationIndex = (computedOpIndex !== undefined && computedOpIndex !== null)
+      ? computedOpIndex
+      : (typeof item?.operation_index === 'number' && item.operation_index >= 0 ? item.operation_index : undefined);
 
     const trigger = item?.trigger?.string_value
       ?? item?.trigger?.int64_value
       ?? item?.trigger?.double_value
       ?? item?.trigger?.boolean_value
-      ?? (typeof item?.trigger === 'string' ? item.trigger : undefined);
+      ?? (typeof item?.trigger === 'string' || typeof item?.trigger === 'number' || typeof item?.trigger === 'boolean'
+        ? item.trigger
+        : undefined);
 
     const entry = {
       message: redactSecrets(item?.message || item?.error_message || JSON.stringify(item?.error_code || item)),
@@ -123,6 +130,8 @@ export function extractGoogleAdsErrorDetails(error) {
 
     if (item?.error_code !== undefined) {
       entry.error_code = redactDeep(item.error_code);
+    } else if (item?.code !== undefined) {
+      entry.error_code = redactDeep(item.code);
     }
     if (operationIndex !== undefined && operationIndex !== null) {
       entry.operation_index = operationIndex;

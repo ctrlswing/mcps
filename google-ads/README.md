@@ -18,14 +18,6 @@ Requires Node.js >= 22.12.
 
 ## Installation
 
-### Codex Plugin
-
-The [Google Ads Codex plugin](https://github.com/ctrlswing/mcps/tree/main/google-ads/codex/google-ads) packages this MCP server with account-routing, reporting, and propose/apply instructions. It uses the published npm runtime or an existing named connector and keeps credentials outside the package. See the [plugin setup guide](https://github.com/ctrlswing/mcps/blob/main/google-ads/codex/google-ads/README.md) for installation and sharing.
-
-Build a shareable ZIP from this directory with `python3 scripts/package-codex-plugin.py`.
-
-### Standalone Use
-
 ```bash
 npx @ctrlswing/google-ads-mcp@latest
 ```
@@ -79,6 +71,21 @@ google-ads-mcp
     }
   }
 }
+```
+
+For Codex, add the same server to `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.google-ads]
+command = "npx"
+args = ["-y", "@ctrlswing/google-ads-mcp@latest"]
+
+[mcp_servers.google-ads.env]
+GOOGLE_ADS_CLIENT_ID = "your-client-id"
+GOOGLE_ADS_CLIENT_SECRET = "your-client-secret"
+GOOGLE_ADS_REFRESH_TOKEN = "your-refresh-token"
+GOOGLE_ADS_LOGIN_CUSTOMER_ID = "1234567890"
+GOOGLE_ADS_READ_ONLY = "true"
 ```
 
 Remove `GOOGLE_ADS_READ_ONLY` or set to `false` to enable `apply_changes`.

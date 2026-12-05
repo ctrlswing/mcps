@@ -5,9 +5,10 @@
  *   - 'reversible': can be reverted cleanly with no structural side effect
  *   - 'reversible_with_cost': can be reverted, with an operational cost (reason provided)
  *   - 'irreversible': permanent in Google Ads (reason provided)
- *   - 'unknown': entity/operation not classified in the fixed table
+ *   - 'unknown': entity/operation/field not classified in the fixed table
  */
 
+import { enums } from 'google-ads-api';
 import { CAMPAIGN_BIDDING_STRATEGIES } from './operation-transform.js';
 
 const BIDDING_STRATEGY_FIELDS = new Set(CAMPAIGN_BIDDING_STRATEGIES);
@@ -31,6 +32,78 @@ const CONVERSION_SIGNAL_FIELDS = new Set([
   'view_through_lookback_window_days',
 ]);
 
+// Explicit safe-reversible update field allowlists per entity.
+// Any update touching a field outside the entity's classified rules returns 'unknown'
+// rather than assuming reversibility (prevents mislabeling one-way transitions).
+const CAMPAIGN_SAFE_UPDATE_FIELDS = new Set([
+  'name',
+  'status',
+  'start_date_time',
+  'end_date_time',
+  'tracking_url_template',
+  'final_url_suffix',
+  'url_custom_parameters',
+  'labels',
+]);
+const CAMPAIGN_COST_UPDATE_FIELDS = new Set([
+  'network_settings',
+  'geo_target_type_setting',
+  'url_expansion_opt_out',
+  'brand_guidelines_enabled',
+]);
+const BUDGET_SAFE_UPDATE_FIELDS = new Set(['name', 'status']);
+const BUDGET_COST_UPDATE_FIELDS = new Set(['amount_micros', 'delivery_method', 'total_amount_micros']);
+const AD_GROUP_SAFE_UPDATE_FIELDS = new Set([
+  'name',
+  'status',
+  'cpc_bid_micros',
+  'cpm_bid_micros',
+  'cpv_bid_micros',
+  'ad_rotation_mode',
+  'tracking_url_template',
+  'final_url_suffix',
+  'url_custom_parameters',
+]);
+const AD_GROUP_CRITERION_SAFE_UPDATE_FIELDS = new Set([
+  'status',
+  'cpc_bid_micros',
+  'cpm_bid_micros',
+  'cpv_bid_micros',
+  'bid_modifier',
+  'final_urls',
+  'final_mobile_urls',
+  'tracking_url_template',
+  'final_url_suffix',
+  'url_custom_parameters',
+]);
+const CAMPAIGN_CRITERION_SAFE_UPDATE_FIELDS = new Set(['status', 'bid_modifier']);
+const AD_GROUP_AD_SAFE_UPDATE_FIELDS = new Set(['status']);
+const BIDDING_STRATEGY_SAFE_UPDATE_FIELDS = new Set(['name', 'status']);
+const SHARED_SET_SAFE_UPDATE_FIELDS = new Set(['name', 'status']);
+const ASSET_GROUP_SAFE_UPDATE_FIELDS = new Set(['name', 'status']);
+const ASSET_GROUP_COST_UPDATE_FIELDS = new Set(['final_urls', 'final_mobile_urls', 'path1', 'path2']);
+const CONVERSION_ACTION_SAFE_UPDATE_FIELDS = new Set(['name', 'category']);
+
+// Map campaign bidding_strategy_type enum names -> campaign oneof field names
+const BIDDING_TYPE_TO_CAMPAIGN_FIELD = {
+  MANUAL_CPC: 'manual_cpc',
+  MANUAL_CPM: 'manual_cpm',
+  MANUAL_CPV: 'manual_cpv',
+  MANUAL_CPA: 'manual_cpa',
+  MAXIMIZE_CONVERSIONS: 'maximize_conversions',
+  MAXIMIZE_CONVERSION_VALUE: 'maximize_conversion_value',
+  TARGET_CPA: 'target_cpa',
+  TARGET_ROAS: 'target_roas',
+  TARGET_SPEND: 'target_spend',
+  TARGET_IMPRESSION_SHARE: 'target_impression_share',
+  PERCENT_CPC: 'percent_cpc',
+  COMMISSION: 'commission',
+  TARGET_CPM: 'target_cpm',
+  FIXED_CPM: 'fixed_cpm',
+  TARGET_CPV: 'target_cpv',
+  TARGET_CPC: 'target_cpc',
+};
+
 const SEVERITY_ORDER = {
   reversible: 0,
   unknown: 1,
@@ -38,11 +111,24 @@ const SEVERITY_ORDER = {
   irreversible: 3,
 };
 
-function isRemovedStatus(resource) {
-  if (!resource || typeof resource !== 'object') return false;
-  const s = resource.status;
-  if (typeof s === 'string') return s.toUpperCase() === 'REMOVED';
-  return s === 4; // REMOVED enum value across CampaignStatus / AdGroupStatus / AdGroupAdStatus / etc.
+/**
+ * Normalize an entity's status field using its exact v26 Google Ads enum.
+ * E.g. ConversionActionStatus.REMOVED is 3 (4 is HIDDEN); BudgetStatus.REMOVED is 3;
+ * SharedSetStatus.REMOVED is 3; CampaignStatus.REMOVED is 4.
+ */
+function normalizeEntityStatus(resource, enumName) {
+  if (!resource || typeof resource !== 'object') return null;
+  const raw = resource.status;
+  if (raw === undefined || raw === null) return null;
+  if (typeof raw === 'string') return raw.trim().toUpperCase();
+  if (typeof raw === 'number' && enumName && enums[enumName]?.[raw] !== undefined) {
+    return enums[enumName][raw];
+  }
+  return null;
+}
+
+function isRemovedStatus(resource, enumName) {
+  return normalizeEntityStatus(resource, enumName) === 'REMOVED';
 }
 
 function touchedFields(resource) {
@@ -50,13 +136,44 @@ function touchedFields(resource) {
   return Object.keys(resource).filter(k => k !== 'resource_name' && resource[k] !== undefined);
 }
 
+function classifyRemainingFields(fields, safeSet, entityName) {
+  const unknownFields = fields.filter(f => !safeSet.has(f));
+  if (unknownFields.length > 0) {
+    return {
+      level: 'unknown',
+      reason: `Unclassified update field(s) on ${entityName}: ${unknownFields.join(', ')}.`,
+    };
+  }
+  return { level: 'reversible', reason: null };
+}
+
+/**
+ * Determine whether a campaign bidding update stays on the same bidding strategy branch
+ * (target/limit tweak) vs switching strategy types (structural learning reset).
+ */
+function isSameCampaignBiddingBranch(touchedBiddingFields, beforeRecord) {
+  if (!beforeRecord || touchedBiddingFields.length !== 1) return false;
+  const field = touchedBiddingFields[0];
+  if (field === 'bidding_strategy') {
+    // Reassigning a portfolio bidding strategy reference is a strategy switch, not a target tweak
+    return false;
+  }
+  const currentType = typeof beforeRecord.bidding_strategy_type === 'string'
+    ? beforeRecord.bidding_strategy_type.toUpperCase()
+    : (typeof beforeRecord.bidding_strategy_type === 'number'
+      ? enums.BiddingStrategyType?.[beforeRecord.bidding_strategy_type]
+      : null);
+  if (!currentType) return false;
+  return BIDDING_TYPE_TO_CAMPAIGN_FIELD[currentType] === field;
+}
+
 /**
  * Fixed classification rules keyed by entity type.
  * Each handler returns { level, reason }.
  */
 export const REVERSIBILITY_TABLE = {
-  campaign(operation, resource) {
-    if (operation === 'remove' || (operation === 'update' && isRemovedStatus(resource))) {
+  campaign(operation, resource, beforeRecord) {
+    if (operation === 'remove' || (operation === 'update' && isRemovedStatus(resource, 'CampaignStatus'))) {
       return {
         level: 'irreversible',
         reason: 'Removed campaigns cannot be re-enabled; recreating creates a new campaign ID without serving history.',
@@ -69,10 +186,21 @@ export const REVERSIBILITY_TABLE = {
       };
     }
     const fields = touchedFields(resource);
-    if (fields.some(f => BIDDING_STRATEGY_FIELDS.has(f))) {
+    const touchedBidding = fields.filter(f => BIDDING_STRATEGY_FIELDS.has(f));
+    if (touchedBidding.length > 0) {
+      if (isSameCampaignBiddingBranch(touchedBidding, beforeRecord)) {
+        return {
+          level: 'reversible_with_cost',
+          reason:
+            'Adjusting campaign bidding targets or limits can be reverted; large changes may affect pacing and trigger recalibration ' +
+            '(unlike switching strategy types, minor target adjustments typically do not restart the full Smart Bidding learning period).',
+        };
+      }
       return {
         level: 'reversible_with_cost',
-        reason: 'Changing campaign bidding strategy or targets restarts the Smart Bidding learning period.',
+        reason:
+          'Switching campaign bidding strategy type restarts the Smart Bidding learning period; ' +
+          'adjusting targets on an existing strategy can still affect pacing and bidding recalibration.',
       };
     }
     if (fields.includes('campaign_budget')) {
@@ -81,11 +209,17 @@ export const REVERSIBILITY_TABLE = {
         reason: 'Reassigning a campaign budget can trigger pacing and Smart Bidding recalibration.',
       };
     }
-    return { level: 'reversible', reason: null };
+    if (fields.some(f => CAMPAIGN_COST_UPDATE_FIELDS.has(f))) {
+      return {
+        level: 'reversible_with_cost',
+        reason: 'Changing campaign network, targeting, or expansion settings can alter traffic mix and bidding calibration.',
+      };
+    }
+    return classifyRemainingFields(fields, CAMPAIGN_SAFE_UPDATE_FIELDS, 'campaign');
   },
 
   campaign_budget(operation, resource) {
-    if (operation === 'remove' || (operation === 'update' && isRemovedStatus(resource))) {
+    if (operation === 'remove' || (operation === 'update' && isRemovedStatus(resource, 'BudgetStatus'))) {
       return {
         level: 'irreversible',
         reason: 'Removed campaign budgets cannot be restored.',
@@ -95,17 +229,25 @@ export const REVERSIBILITY_TABLE = {
       return { level: 'reversible', reason: null };
     }
     const fields = touchedFields(resource);
-    if (fields.includes('amount_micros') || fields.includes('delivery_method')) {
+    // Google Ads campaign_budget.proto: a non-shared budget can become explicitly_shared=true,
+    // but a shared campaign budget can NEVER become non-shared.
+    if (resource?.explicitly_shared === true) {
       return {
-        level: 'reversible_with_cost',
-        reason: 'Budget changes can be reverted, but significant budget shifts may trigger Smart Bidding learning and pacing recalibration.',
+        level: 'irreversible',
+        reason: 'Converting a campaign budget to explicitly_shared=true is permanent; a shared campaign budget can never become non-shared.',
       };
     }
-    return { level: 'reversible', reason: null };
+    if (fields.some(f => BUDGET_COST_UPDATE_FIELDS.has(f))) {
+      return {
+        level: 'reversible_with_cost',
+        reason: 'Budget changes can be reverted, but significant budget shifts may trigger Smart Bidding recalibration and pacing changes.',
+      };
+    }
+    return classifyRemainingFields(fields, BUDGET_SAFE_UPDATE_FIELDS, 'campaign_budget');
   },
 
   ad_group(operation, resource) {
-    if (operation === 'remove' || (operation === 'update' && isRemovedStatus(resource))) {
+    if (operation === 'remove' || (operation === 'update' && isRemovedStatus(resource, 'AdGroupStatus'))) {
       return {
         level: 'irreversible',
         reason: 'Removed ad groups cannot be re-enabled; recreating creates a new ad group ID without historical performance linkage.',
@@ -121,34 +263,40 @@ export const REVERSIBILITY_TABLE = {
     if (fields.includes('target_cpa_micros') || fields.includes('target_roas')) {
       return {
         level: 'reversible_with_cost',
-        reason: 'Changing ad group Smart Bidding targets may trigger a bidding learning period.',
+        reason: 'Adjusting ad group Smart Bidding targets can be reverted, though large shifts may affect pacing and bidding recalibration.',
       };
     }
-    return { level: 'reversible', reason: null };
+    return classifyRemainingFields(fields, AD_GROUP_SAFE_UPDATE_FIELDS, 'ad_group');
   },
 
   ad_group_criterion(operation, resource) {
-    if (operation === 'remove' || (operation === 'update' && isRemovedStatus(resource))) {
+    if (operation === 'remove' || (operation === 'update' && isRemovedStatus(resource, 'AdGroupCriterionStatus'))) {
       return {
         level: 'reversible_with_cost',
         reason: 'Re-adding a removed keyword or criterion gets a new criterion ID and loses historical Quality Score and performance linkage.',
       };
     }
-    return { level: 'reversible', reason: null };
+    if (operation === 'create') {
+      return { level: 'reversible', reason: null };
+    }
+    return classifyRemainingFields(touchedFields(resource), AD_GROUP_CRITERION_SAFE_UPDATE_FIELDS, 'ad_group_criterion');
   },
 
   campaign_criterion(operation, resource) {
-    if (operation === 'remove' || (operation === 'update' && isRemovedStatus(resource))) {
+    if (operation === 'remove' || (operation === 'update' && isRemovedStatus(resource, 'CampaignCriterionStatus'))) {
       return {
         level: 'reversible_with_cost',
         reason: 'Re-adding a removed campaign criterion gets a new criterion ID.',
       };
     }
-    return { level: 'reversible', reason: null };
+    if (operation === 'create') {
+      return { level: 'reversible', reason: null };
+    }
+    return classifyRemainingFields(touchedFields(resource), CAMPAIGN_CRITERION_SAFE_UPDATE_FIELDS, 'campaign_criterion');
   },
 
   ad_group_ad(operation, resource) {
-    if (operation === 'remove' || (operation === 'update' && isRemovedStatus(resource))) {
+    if (operation === 'remove' || (operation === 'update' && isRemovedStatus(resource, 'AdGroupAdStatus'))) {
       return {
         level: 'irreversible',
         reason: 'Removed ads cannot be re-enabled; recreating gets a new ad ID and restarts policy review and ad learning.',
@@ -160,7 +308,7 @@ export const REVERSIBILITY_TABLE = {
         reason: 'New ads undergo policy review and can only be paused or permanently removed.',
       };
     }
-    return { level: 'reversible', reason: null };
+    return classifyRemainingFields(touchedFields(resource), AD_GROUP_AD_SAFE_UPDATE_FIELDS, 'ad_group_ad');
   },
 
   ad(operation) {
@@ -177,7 +325,7 @@ export const REVERSIBILITY_TABLE = {
   },
 
   bidding_strategy(operation, resource) {
-    if (operation === 'remove' || (operation === 'update' && isRemovedStatus(resource))) {
+    if (operation === 'remove' || (operation === 'update' && isRemovedStatus(resource, 'BiddingStrategyStatus'))) {
       return {
         level: 'irreversible',
         reason: 'Removed portfolio bidding strategies cannot be restored.',
@@ -190,20 +338,31 @@ export const REVERSIBILITY_TABLE = {
     if (fields.some(f => PORTFOLIO_SCHEME_FIELDS.has(f))) {
       return {
         level: 'reversible_with_cost',
-        reason: 'Changing portfolio bidding targets restarts Smart Bidding learning across all linked campaigns.',
+        reason:
+          'Adjusting portfolio bidding targets or bid limits affects all linked campaigns; large shifts can trigger pacing and ' +
+          'Smart Bidding recalibration (small target adjustments typically do not trigger a full learning reset).',
       };
     }
-    return { level: 'reversible', reason: null };
+    if (fields.includes('aligned_campaign_budget_id')) {
+      return {
+        level: 'reversible_with_cost',
+        reason: 'Aligning a portfolio bidding strategy with a shared campaign budget constrains future campaign assignments.',
+      };
+    }
+    return classifyRemainingFields(fields, BIDDING_STRATEGY_SAFE_UPDATE_FIELDS, 'bidding_strategy');
   },
 
   shared_set(operation, resource) {
-    if (operation === 'remove' || (operation === 'update' && isRemovedStatus(resource))) {
+    if (operation === 'remove' || (operation === 'update' && isRemovedStatus(resource, 'SharedSetStatus'))) {
       return {
         level: 'irreversible',
         reason: 'Removed shared sets cannot be restored; recreating gets a new shared set ID that must be re-linked to campaigns.',
       };
     }
-    return { level: 'reversible', reason: null };
+    if (operation === 'create') {
+      return { level: 'reversible', reason: null };
+    }
+    return classifyRemainingFields(touchedFields(resource), SHARED_SET_SAFE_UPDATE_FIELDS, 'shared_set');
   },
 
   shared_criterion(operation) {
@@ -227,7 +386,7 @@ export const REVERSIBILITY_TABLE = {
   },
 
   asset_group(operation, resource) {
-    if (operation === 'remove' || (operation === 'update' && isRemovedStatus(resource))) {
+    if (operation === 'remove' || (operation === 'update' && isRemovedStatus(resource, 'AssetGroupStatus'))) {
       return {
         level: 'irreversible',
         reason: 'Removed Performance Max asset groups cannot be re-enabled; recreating restarts PMax asset group learning.',
@@ -240,13 +399,13 @@ export const REVERSIBILITY_TABLE = {
       };
     }
     const fields = touchedFields(resource);
-    if (fields.includes('final_urls') || fields.includes('path1') || fields.includes('path2')) {
+    if (fields.some(f => ASSET_GROUP_COST_UPDATE_FIELDS.has(f))) {
       return {
         level: 'reversible_with_cost',
         reason: 'Changing asset group URLs triggers ad re-review and may affect Performance Max learning.',
       };
     }
-    return { level: 'reversible', reason: null };
+    return classifyRemainingFields(fields, ASSET_GROUP_SAFE_UPDATE_FIELDS, 'asset_group');
   },
 
   asset(operation) {
@@ -306,16 +465,22 @@ export const REVERSIBILITY_TABLE = {
   },
 
   conversion_action(operation, resource) {
-    if (operation === 'remove' || (operation === 'update' && isRemovedStatus(resource))) {
+    const status = normalizeEntityStatus(resource, 'ConversionActionStatus');
+    // ConversionActionStatus: ENABLED=2, REMOVED=3, HIDDEN=4.
+    // Per Google Ads docs, removed/hidden conversion actions CAN be re-enabled,
+    // but conversions are not accrued while disabled and cannot be retroactively recovered.
+    if (operation === 'remove' || (operation === 'update' && (status === 'REMOVED' || status === 'HIDDEN'))) {
       return {
-        level: 'irreversible',
-        reason: 'Removed conversion actions cannot be restored and stop attributing conversions to Smart Bidding.',
+        level: 'reversible_with_cost',
+        reason:
+          'Removed or hidden conversion actions can be re-enabled later, but conversions are not recorded while disabled ' +
+          'and cannot be retroactively recovered for Smart Bidding.',
       };
     }
     if (operation === 'create') {
       return {
         level: 'reversible_with_cost',
-        reason: 'Conversion action records persist in account history even if paused or removed.',
+        reason: 'Conversion action records persist in account history even if removed or hidden.',
       };
     }
     const fields = touchedFields(resource);
@@ -325,7 +490,7 @@ export const REVERSIBILITY_TABLE = {
         reason: 'Changing conversion tracking or primary-goal settings alters Smart Bidding signals and cannot retroactively recompute past conversions.',
       };
     }
-    return { level: 'reversible', reason: null };
+    return classifyRemainingFields(fields, CONVERSION_ACTION_SAFE_UPDATE_FIELDS, 'conversion_action');
   },
 
   label(operation) {
@@ -365,9 +530,10 @@ export const REVERSIBILITY_TABLE = {
 /**
  * Classify reversibility for a single normalized operation.
  * @param {{ entity: string, operation: string, resource: any }} normalizedOp
+ * @param {Object|null} [beforeRecord] - Optional before-state record for finer distinction (e.g. same-branch target tweak vs strategy switch)
  * @returns {{ level: 'reversible'|'reversible_with_cost'|'irreversible'|'unknown', reason: string|null }}
  */
-export function classifyOperationReversibility(normalizedOp) {
+export function classifyOperationReversibility(normalizedOp, beforeRecord = null) {
   const handler = REVERSIBILITY_TABLE[normalizedOp?.entity];
   if (!handler) {
     return {
@@ -375,7 +541,7 @@ export function classifyOperationReversibility(normalizedOp) {
       reason: `Entity "${normalizedOp?.entity}" is not in the fixed reversibility table.`,
     };
   }
-  return handler(normalizedOp.operation || 'create', normalizedOp.resource);
+  return handler(normalizedOp.operation || 'create', normalizedOp.resource, beforeRecord);
 }
 
 /**

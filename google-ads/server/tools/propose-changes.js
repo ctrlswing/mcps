@@ -71,8 +71,9 @@ export const PROPOSE_CHANGES_OUTPUT_SCHEMA = {
                 amount: { type: 'number' },
                 cost_micros: { type: 'number' },
               },
-              required: ['count', 'amount', 'cost_micros'],
+              required: ['count'],
             },
+            total_omitted_reason: { type: 'string' },
             reason: { type: 'string' },
           },
           required: ['status'],
@@ -120,6 +121,8 @@ export const PROPOSE_CHANGES_OUTPUT_SCHEMA = {
               status: { type: 'string', enum: ['available', 'not_available'] },
               scope: { type: 'string' },
               account_level: { type: 'boolean' },
+              is_upper_bound: { type: 'boolean' },
+              note: { type: 'string' },
               affected_campaign_count: { type: 'integer' },
               campaigns: {
                 type: 'array',
@@ -147,6 +150,7 @@ export const PROPOSE_CHANGES_OUTPUT_SCHEMA = {
               amount: { type: 'number' },
               cost_micros: { type: 'number' },
               scope: { type: 'string' },
+              is_upper_bound: { type: 'boolean' },
               reason: { type: 'string' },
             },
             required: ['status'],
@@ -210,12 +214,13 @@ export async function proposeChanges(params = {}, _deps = {}) {
     );
 
     // Validate with Google Ads (validate_only=true). Also capture the resolved customer
-    // so diff lookups run against the exact same validated routing.
+    // so diff and impact lookups run against the exact same validated routing.
     let resolvedCustomer = null;
     const { result: validationResponse, resolution } = await withResolvedCustomer(
       {
         customerId,
         explicitLoginCustomerId: params.login_customer_id,
+        credentials: _deps.credentials,
       },
       async (customer) => {
         resolvedCustomer = customer;
@@ -258,7 +263,8 @@ export async function proposeChanges(params = {}, _deps = {}) {
     const operationSummaries = normalizedOps.map((op, index) => {
       const diff = diffs[index];
       const impact = impactPerOp[index] || {};
-      const reversibility = classifyOperationReversibility(op);
+      const beforeRecord = diff.resource_name ? beforeRecords.get(diff.resource_name) || null : null;
+      const reversibility = classifyOperationReversibility(op, beforeRecord);
       const item = {
         index,
         entity: op.entity,
@@ -296,7 +302,10 @@ export async function proposeChanges(params = {}, _deps = {}) {
     const warnings = [...transformWarnings, ...diffWarnings, ...lookupWarnings].map(w => redactSecrets(String(w)));
 
     const spendSummary = impactSummary.trailing_30d_spend;
-    const spendPhrase = (spendSummary.status === 'available' || spendSummary.status === 'partial')
+    const spendPhrase = (
+      (spendSummary.status === 'available' || spendSummary.status === 'partial') &&
+      spendSummary.total_amount !== undefined
+    )
       ? `; 30d spend: ${spendSummary.total_amount} ${spendSummary.currency}${spendSummary.status === 'partial' ? ' (partial)' : ''}`
       : '';
 

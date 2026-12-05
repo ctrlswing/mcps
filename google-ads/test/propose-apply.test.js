@@ -27,6 +27,7 @@ import { applyChanges } from '../server/tools/apply-changes.js';
 import { MAX_OPERATIONS_PER_PROPOSAL } from '../server/utils/operation-transform.js';
 import { getTools } from '../server/tools/definitions.js';
 import { handleToolCall } from '../server/index.js';
+import { initializeGoogleAdsClient, clearAuthCaches } from '../server/auth.js';
 import { createMockRoutingDeps } from './fixtures.js';
 
 const originalEnv = { ...process.env };
@@ -687,5 +688,367 @@ describe('propose_changes and apply_changes end-to-end', () => {
     assert.equal(body.metadata.success_count, 2);
     assert.equal(body.metadata.failure_count, 1);
     assert.equal(body.metadata.errors.length, 2);
+  });
+});
+
+describe('Codex review regression tests (write-safety, retries, diffs, reversibility, redaction)', () => {
+  test('#1: rejects leading-zero expiration variants and blocks replay even across alternate encodings', async () => {
+    let writeCalls = 0;
+    const mockCustomer = {
+      query: async () => [],
+      mutateResources: async (_ops, opts) => {
+        if (opts.validate_only) return { mutate_operation_responses: [], partial_failure_error: null };
+        writeCalls++;
+        return {
+          mutate_operation_responses: [
+            { campaign_result: { resource_name: 'customers/1234567890/campaigns/1' }, response: 'campaign_result' },
+          ],
+          partial_failure_error: null,
+        };
+      },
+    };
+    const deps = {
+      ...createMockRoutingDeps(mockCustomer, { loginCustomerId: '1111111111', source: 'hierarchy' }),
+      signingKey: 'replay-test-key',
+      nowMs: 1_700_000_000_000,
+    };
+    const ops = [{ entity: 'campaign', operation: 'update', resource: { resource_name: 'customers/1234567890/campaigns/1', status: 'PAUSED' } }];
+
+    const prop = await proposeChanges({ customer_id: '1234567890', operations: ops }, deps);
+    const token = prop.structuredContent.token;
+    const [ver, exp, nonce, sig] = token.split('.');
+
+    // Leading-zero expiry variants MUST be rejected up front (never accepted)
+    const leadingZero1 = `${ver}.0${exp}.${nonce}.${sig}`;
+    const leadingZero2 = `${ver}.00${exp}.${nonce}.${sig}`;
+    assert.equal((await applyChanges({ customer_id: '1234567890', operations: ops, token: leadingZero1 }, deps)).isError, true);
+    assert.equal(writeCalls, 0);
+
+    // Legitimate canonical token succeeds ONCE
+    const okRes = await applyChanges({ customer_id: '1234567890', operations: ops, token }, deps);
+    assert.equal(okRes.isError, undefined);
+    assert.equal(writeCalls, 1);
+
+    // Replaying canonical, whitespace-padded, or leading-zero variants MUST all fail without writing again
+    for (const replayToken of [token, `  ${token}  `, leadingZero1, leadingZero2]) {
+      const r = await applyChanges({ customer_id: '1234567890', operations: ops, token: replayToken }, deps);
+      assert.equal(r.isError, true);
+    }
+    assert.equal(writeCalls, 1);
+  });
+
+  test('#2: disables automatic GAX retries on GoogleAdsService.Mutate at the real transport boundary', async () => {
+    clearAuthCaches();
+    const client = initializeGoogleAdsClient({
+      client_id: 'retry-cid',
+      client_secret: 'retry-sec',
+      refresh_token: 'retry-ref',
+      developer_token: '',
+    });
+    const customer = client.Customer({
+      customer_id: '1234567890',
+      refresh_token: 'retry-ref',
+    });
+
+    const svc = customer.loadService('GoogleAdsServiceClient', { skipCache: true });
+    // Verify Mutate has empty retryCodes while Search retains transient retries [4, 14]
+    assert.deepEqual(svc._defaults.mutate.retry.retryCodes, []);
+    assert.deepEqual(svc._defaults.search.retry.retryCodes, [4, 14]);
+
+    let rpcAttempts = 0;
+    svc._gaxGrpc.createStub = () => Promise.resolve({
+      close: () => {},
+      mutate: (_req, ...rest) => {
+        const cb = rest[rest.length - 1];
+        rpcAttempts++;
+        const unavailableErr = Object.assign(new Error('14 UNAVAILABLE: transient'), { code: 14 });
+        cb(unavailableErr);
+      },
+    });
+    // Ensure buildMutationRequestAndService uses this instrumented service instance
+    customer.loadService = () => svc;
+
+    try {
+      await assert.rejects(
+        () => customer.mutateResources([
+          {
+            entity: 'campaign',
+            operation: 'update',
+            resource: { resource_name: 'customers/1234567890/campaigns/1', status: 'PAUSED' },
+          },
+        ]),
+        /UNAVAILABLE/
+      );
+      assert.equal(rpcAttempts, 1, `Expected exactly 1 Mutate RPC attempt (no GAX retry), saw ${rpcAttempts}`);
+    } finally {
+      await svc.close();
+      clearAuthCaches();
+    }
+  });
+
+  test('#4: diffs fetch touched mutable fields dynamically, mark unread fields unknown, preserve untouched nested siblings, and read full portfolio oneofs', async () => {
+    const campRn = 'customers/1234567890/campaigns/10';
+    const stratRn = 'customers/1234567890/biddingStrategies/20';
+    const seenQueries = [];
+
+    const mockCustomer = {
+      mutateResources: async () => ({ mutate_operation_responses: [], partial_failure_error: null }),
+      query: async (q) => {
+        seenQueries.push(q);
+        if (q.includes('FROM campaign WHERE campaign.resource_name IN') && !q.includes('LAST_30_DAYS')) {
+          // Simulate dynamic projection failing when a non-selectable field is requested, then succeeding on base
+          if (q.includes('campaign.unselectable_custom_field')) {
+            throw new Error('UNRECOGNIZED_FIELD: campaign.unselectable_custom_field');
+          }
+          return [{
+            campaign: {
+              resource_name: campRn,
+              status: enums.CampaignStatus.ENABLED,
+              tracking_url_template: 'https://old.example/?id={campaignid}',
+              network_settings: {
+                target_google_search: true,
+                target_search_network: true,
+                target_content_network: true,
+              },
+            },
+          }];
+        }
+        if (q.includes('FROM bidding_strategy WHERE')) {
+          return [{
+            bidding_strategy: {
+              resource_name: stratRn,
+              name: 'Portfolio ROAS',
+              type: enums.BiddingStrategyType.TARGET_ROAS,
+              target_roas: {
+                target_roas: 4.0,
+                cpc_bid_ceiling_micros: 3_000_000,
+                cpc_bid_floor_micros: 500_000,
+                target_roas_tolerance_percent_millis: 10000,
+              },
+            },
+          }];
+        }
+        return [];
+      },
+    };
+
+    const deps = { ...createMockRoutingDeps(mockCustomer), signingKey: 'diff-test' };
+
+    // 1. Dynamic touched field + partial nested update + same-branch portfolio oneof update
+    const prop1 = await proposeChanges(
+      {
+        customer_id: '1234567890',
+        operations: [
+          {
+            entity: 'campaign',
+            operation: 'update',
+            resource: {
+              resource_name: campRn,
+              tracking_url_template: 'https://new.example/?id={campaignid}',
+              network_settings: { target_content_network: false },
+            },
+          },
+          {
+            entity: 'bidding_strategy',
+            operation: 'update',
+            resource: {
+              resource_name: stratRn,
+              target_roas: { target_roas: 5.0 },
+            },
+          },
+        ],
+      },
+      deps
+    );
+    assert.equal(prop1.isError, undefined);
+    // Campaign query dynamically selected campaign.tracking_url_template
+    assert.ok(seenQueries.some(q => q.includes('campaign.tracking_url_template')));
+    // Portfolio query selected full v26 target_roas ceiling/floor/tolerance fields
+    assert.ok(seenQueries.some(q => q.includes('bidding_strategy.target_roas.cpc_bid_ceiling_micros')));
+
+    const campDiff = prop1.structuredContent.operations[0];
+    assert.equal(campDiff.diff_status, 'known');
+    assert.deepEqual(
+      campDiff.changes.find(c => c.field === 'tracking_url_template'),
+      {
+        field: 'tracking_url_template',
+        before: 'https://old.example/?id={campaignid}',
+        after: 'https://new.example/?id={campaignid}',
+      }
+    );
+    // Partial nested update preserves untouched sibling flags in after!
+    assert.deepEqual(
+      campDiff.changes.find(c => c.field === 'network_settings'),
+      {
+        field: 'network_settings',
+        before: { target_google_search: true, target_search_network: true, target_content_network: true },
+        after: { target_google_search: true, target_search_network: true, target_content_network: false },
+      }
+    );
+
+    // Same-branch portfolio oneof update preserves ceiling/floor/tolerance in after!
+    const stratDiff = prop1.structuredContent.operations[1];
+    const schemeChange = stratDiff.changes.find(c => c.field === 'scheme');
+    assert.equal(schemeChange.before.target_roas.cpc_bid_ceiling_micros, 3_000_000);
+    assert.equal(schemeChange.before.target_roas.cpc_bid_floor_micros, 500_000);
+    assert.equal(schemeChange.after.target_roas.target_roas, 5.0);
+    assert.equal(schemeChange.after.target_roas.cpc_bid_ceiling_micros, 3_000_000);
+    assert.equal(schemeChange.after.target_roas.cpc_bid_floor_micros, 500_000);
+
+    // 2. When extended SELECT fails and falls back, unread field becomes 'unknown' (NEVER before: null + known)
+    const prop2 = await proposeChanges(
+      {
+        customer_id: '1234567890',
+        operations: [
+          {
+            entity: 'campaign',
+            operation: 'update',
+            resource: { resource_name: campRn, unselectable_custom_field: 'abc' },
+          },
+        ],
+      },
+      deps
+    );
+    assert.equal(prop2.isError, undefined);
+    const fallbackOp = prop2.structuredContent.operations[0];
+    assert.equal(fallbackOp.diff_status, 'unknown');
+    assert.match(fallbackOp.diff_reason, /unselectable_custom_field/);
+    assert.deepEqual(
+      fallbackOp.changes.find(c => c.field === 'unselectable_custom_field'),
+      { field: 'unselectable_custom_field', before: 'unknown', after: 'abc' }
+    );
+  });
+
+  test('#5 & #13: reversibility classifies permanent budget sharing as irreversible, unclassified fields as unknown, and uses entity-specific status enums', () => {
+    // One-way non-shared -> explicitly_shared=true is IRREVERSIBLE
+    const sharedTransition = classifyOperationReversibility({
+      entity: 'campaign_budget',
+      operation: 'update',
+      resource: { resource_name: 'customers/1/campaignBudgets/2', name: 'Now Shared', explicitly_shared: true },
+    });
+    assert.equal(sharedTransition.level, 'irreversible');
+    assert.match(sharedTransition.reason, /explicitly_shared=true.*never become non-shared/i);
+
+    // Unclassified field on campaign_budget returns 'unknown' instead of assuming 'reversible'
+    const unknownBudgetField = classifyOperationReversibility({
+      entity: 'campaign_budget',
+      operation: 'update',
+      resource: { resource_name: 'customers/1/campaignBudgets/2', type: 'HOTEL_ADS_COMMISSION' },
+    });
+    assert.equal(unknownBudgetField.level, 'unknown');
+
+    // Entity-specific REMOVED enum values: BudgetStatus.REMOVED=3, SharedSetStatus.REMOVED=3, ConversionActionStatus.REMOVED=3 (4=HIDDEN)
+    assert.equal(
+      classifyOperationReversibility({
+        entity: 'campaign_budget',
+        operation: 'update',
+        resource: { resource_name: 'customers/1/campaignBudgets/2', status: enums.BudgetStatus.REMOVED },
+      }).level,
+      'irreversible'
+    );
+    assert.equal(
+      classifyOperationReversibility({
+        entity: 'shared_set',
+        operation: 'update',
+        resource: { resource_name: 'customers/1/sharedSets/2', status: enums.SharedSetStatus.REMOVED },
+      }).level,
+      'irreversible'
+    );
+
+    // Removed/hidden conversion actions CAN be re-enabled -> reversible_with_cost (NOT irreversible)
+    for (const convOp of [
+      { entity: 'conversion_action', operation: 'remove', resource: 'customers/1/conversionActions/2' },
+      { entity: 'conversion_action', operation: 'update', resource: { resource_name: 'customers/1/conversionActions/2', status: enums.ConversionActionStatus.REMOVED } },
+      { entity: 'conversion_action', operation: 'update', resource: { resource_name: 'customers/1/conversionActions/2', status: enums.ConversionActionStatus.HIDDEN } },
+    ]) {
+      const r = classifyOperationReversibility(convOp);
+      assert.equal(r.level, 'reversible_with_cost');
+      assert.match(r.reason, /re-enabled/i);
+    }
+
+    // Same-branch target tweak vs strategy-type switch produces distinct accurate messaging
+    const targetTweak = classifyOperationReversibility(
+      { entity: 'campaign', operation: 'update', resource: { resource_name: 'customers/1/campaigns/2', target_roas: { target_roas: 4.2 } } },
+      { bidding_strategy_type: 'TARGET_ROAS' }
+    );
+    assert.equal(targetTweak.level, 'reversible_with_cost');
+    assert.match(targetTweak.reason, /minor target adjustments typically do not restart/i);
+
+    const strategySwitch = classifyOperationReversibility(
+      { entity: 'campaign', operation: 'update', resource: { resource_name: 'customers/1/campaigns/2', maximize_conversions: { target_cpa_micros: 10000000 } } },
+      { bidding_strategy_type: 'TARGET_ROAS' }
+    );
+    assert.equal(strategySwitch.level, 'reversible_with_cost');
+    assert.match(strategySwitch.reason, /Switching campaign bidding strategy type restarts/i);
+  });
+
+  test('#12 & #15: redacts secrets in partial failures and preserves operation_index + field_path in propose_changes validation errors', async () => {
+    const partialErrPayload = {
+      errors: [
+        {
+          message: 'Invalid status with Bearer SYNTHETIC_SECRET_TOKEN',
+          error_code: { campaign_error: 'CANNOT_MODIFY_REMOVED' },
+          location: {
+            field_path_elements: [
+              { field_name: 'mutate_operations', index: 0 },
+              { field_name: 'campaign_operation' },
+              { field_name: 'update' },
+              { field_name: 'status' },
+            ],
+          },
+          trigger: { string_value: 'Bearer SYNTHETIC_TRIGGER_TOKEN' },
+        },
+      ],
+    };
+
+    // 1. propose_changes validation partial failure preserves operation_index & field_path AND redacts secrets
+    const mockValFail = {
+      query: async () => [],
+      mutateResources: async () => ({
+        mutate_operation_responses: [],
+        partial_failure_error: partialErrPayload,
+      }),
+    };
+    const propErr = await proposeChanges(
+      {
+        customer_id: '1234567890',
+        partial_failure: true,
+        operations: [{ entity: 'campaign', operation: 'update', resource: { resource_name: 'customers/1234567890/campaigns/1', status: 'PAUSED' } }],
+      },
+      createMockRoutingDeps(mockValFail)
+    );
+    assert.equal(propErr.isError, true);
+    const propErrText = propErr.content[0].text;
+    assert.equal(propErrText.includes('SYNTHETIC_SECRET_TOKEN'), false);
+    assert.equal(propErrText.includes('SYNTHETIC_TRIGGER_TOKEN'), false);
+    const propErrBody = JSON.parse(propErrText);
+    assert.equal(propErrBody.error.details[0].operation_index, 0);
+    assert.equal(propErrBody.error.details[0].field_path, 'mutate_operations[0].campaign_operation.update.status');
+
+    // 2. apply_changes partial failure redacts secrets in both message and trigger
+    const mockApplyPartial = {
+      query: async () => [],
+      mutateResources: async (_ops, opts) => {
+        if (opts.validate_only) return { mutate_operation_responses: [], partial_failure_error: null };
+        return {
+          mutate_operation_responses: [{}],
+          partial_failure_error: partialErrPayload,
+        };
+      },
+    };
+    const deps = { ...createMockRoutingDeps(mockApplyPartial), signingKey: 'redact-k' };
+    const ops = [{ entity: 'campaign', operation: 'update', resource: { resource_name: 'customers/1234567890/campaigns/1', status: 'PAUSED' } }];
+    const propOk = await proposeChanges({ customer_id: '1234567890', partial_failure: true, operations: ops }, deps);
+    const applyRes = await applyChanges(
+      { customer_id: '1234567890', partial_failure: true, operations: ops, token: propOk.structuredContent.token },
+      deps
+    );
+    const applyText = applyRes.content[0].text;
+    assert.equal(applyText.includes('SYNTHETIC_SECRET_TOKEN'), false);
+    assert.equal(applyText.includes('SYNTHETIC_TRIGGER_TOKEN'), false);
+    const applyBody = JSON.parse(applyText);
+    assert.match(applyBody.metadata.errors[0].message, /Bearer \[REDACTED\]/);
+    assert.match(applyBody.metadata.errors[0].trigger, /Bearer \[REDACTED\]/);
+    assert.equal(applyBody.metadata.errors[0].operation_index, 0);
   });
 });

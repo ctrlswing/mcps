@@ -222,11 +222,16 @@ export function verifyAndConsumeProposalToken({
   }
 
   const [, expStr, nonce, providedHex] = parts;
-  if (!/^\d+$/.test(expStr) || !/^[0-9a-f]{32}$/.test(nonce) || !/^[0-9a-f]{64}$/.test(providedHex)) {
+  // Require strictly canonical positive integer expiry (no leading zeros) and lowercase hex
+  if (!/^[1-9]\d*$/.test(expStr) || !/^[0-9a-f]{32}$/.test(nonce) || !/^[0-9a-f]{64}$/.test(providedHex)) {
     throw new Error('Invalid proposal token format. Call propose_changes again.');
   }
 
   const expiresAtSec = Number(expStr);
+  if (!Number.isSafeInteger(expiresAtSec) || String(expiresAtSec) !== expStr) {
+    throw new Error('Invalid proposal token format. Call propose_changes again.');
+  }
+
   const nowSec = Math.floor(nowMs / 1000);
   pruneExpiredUsedTokens(nowSec);
 
@@ -252,12 +257,14 @@ export function verifyAndConsumeProposalToken({
     throw new Error('Proposal token has expired. Call propose_changes again.');
   }
 
-  if (usedTokens.has(trimmed)) {
+  // Key replay ledger by canonical authenticated token tuple (immune to textual/encoding variants)
+  const canonicalKey = `${TOKEN_VERSION}.${expiresAtSec}.${nonce}.${expectedHex}`;
+  if (usedTokens.has(canonicalKey)) {
     throw new Error('Proposal token has already been used. Call propose_changes again.');
   }
 
   // Record token as used BEFORE the write RPC runs so retries cannot apply twice.
-  usedTokens.set(trimmed, expiresAtSec);
+  usedTokens.set(canonicalKey, expiresAtSec);
 
   return {
     valid: true,

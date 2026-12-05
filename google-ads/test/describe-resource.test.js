@@ -1,10 +1,12 @@
 import { test, describe, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
+import { GoogleAdsApi } from 'google-ads-api';
 import {
   describeResource,
   validateResourceName,
   clearDescribeResourceCache,
 } from '../server/tools/describe-resource.js';
+import { searchGoogleAdsFields } from '../server/utils/field-service.js';
 import { getTools } from '../server/tools/definitions.js';
 import { handleToolCall } from '../server/index.js';
 
@@ -333,5 +335,72 @@ describe('describeResource', () => {
 
     const callRes = await handleToolCall('describe_resource', { resource: 'bad name!' }, { readOnly: true });
     assert.equal(callRes.isError, true);
+  });
+
+  test('field-service wrapper paginates snake_case next_page_token across real GoogleAdsFieldServiceClient and does not cache failed page 2', async () => {
+    const api = new GoogleAdsApi({
+      client_id: 'test-client',
+      client_secret: 'test-secret',
+      developer_token: '',
+    });
+    const cust = api.Customer({ customer_id: '', refresh_token: 'test-refresh' });
+    const svc = cust.loadService('GoogleAdsFieldServiceClient', { skipCache: true });
+
+    const seenRequests = [];
+    svc._gaxGrpc.createStub = () => Promise.resolve({
+      close: () => {},
+      searchGoogleAdsFields: (req, ...rest) => {
+        const cb = rest[rest.length - 1];
+        seenRequests.push({ ...req });
+        if (!req.page_token) {
+          cb(null, {
+            results: [{ name: 'campaign.id', category: 3, data_type: 9, selectable: true }],
+            next_page_token: 'page-2-token',
+            total_results_count: 2,
+          });
+        } else if (req.page_token === 'page-2-token') {
+          cb(null, {
+            results: [{ name: 'campaign.name', category: 3, data_type: 11, selectable: true }],
+            next_page_token: '',
+            total_results_count: 2,
+          });
+        } else {
+          cb(new Error(`Unexpected page_token: ${req.page_token}`));
+        }
+      },
+    });
+
+    try {
+      const allFields = await searchGoogleAdsFields("SELECT name WHERE name LIKE 'campaign.%'", {
+        _fieldCustomer: { loadService: async () => svc, callHeaders: {} },
+      });
+      assert.equal(seenRequests.length, 2);
+      assert.equal(seenRequests[0].page_token, undefined);
+      assert.equal(seenRequests[1].page_token, 'page-2-token');
+      assert.deepEqual(allFields.map(f => f.name), ['campaign.id', 'campaign.name']);
+    } finally {
+      await svc.close();
+    }
+
+    // Verify failure on page 2 is NOT cached by describeResource
+    clearDescribeResourceCache();
+    let attempts = 0;
+    const flakySearch = async (q) => {
+      attempts++;
+      if (q.includes("WHERE name = 'campaign'")) return [MOCK_CAMPAIGN_RESOURCE_ROW];
+      if (attempts <= 2) {
+        throw new Error('Page 2 transport error');
+      }
+      return MOCK_CAMPAIGN_FIELD_ROWS;
+    };
+
+    const failRes = await describeResource({ resource: 'campaign' }, { searchGoogleAdsFields: flakySearch });
+    assert.equal(failRes.isError, true);
+
+    const retryRes = await describeResource({ resource: 'campaign' }, { searchGoogleAdsFields: flakySearch });
+    assert.equal(retryRes.isError, undefined);
+    const retryBody = JSON.parse(retryRes.content[0].text);
+    assert.equal(retryBody.metadata.cached, false);
+    assert.equal(retryBody.data.fields.length, 4);
   });
 });

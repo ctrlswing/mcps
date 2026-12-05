@@ -3,15 +3,23 @@
  *
  * Supports a documented core set of 12 common Google Ads entity types.
  * Entities outside this set are explicitly marked diff_status: 'unknown' on update/remove.
- * Oneof field groups (e.g. campaign bidding strategy, portfolio bidding scheme, criterion payload)
- * are read in full so "before" displays the complete old setting even when switching to a
- * different oneof branch.
+ *
+ * Guarantees:
+ *   1. Oneof field groups (campaign bidding strategy, portfolio bidding scheme) are read
+ *      in full across all v26 branches/fields so "before" displays the complete old setting.
+ *   2. Dynamic projection: any valid mutable leaf fields touched by an update are added
+ *      to the SELECT query (falling back to the base projection if Google rejects a write-only
+ *      field), and any unread field is explicitly marked 'unknown' (never fabricated as null).
+ *   3. Update-mask semantics: partial nested object updates merge unchanged sibling fields
+ *      from "before" into "after" (while empty sub-objects like manual_cpc: {} or switching
+ *      oneof branches replace the branch cleanly).
  */
 
 import { enums } from 'google-ads-api';
 import { CAMPAIGN_BIDDING_STRATEGIES } from './operation-transform.js';
 
 const SAFE_RESOURCE_NAME_RE = /^customers\/\d+\/[A-Za-z0-9_]+\/[A-Za-z0-9_~-]+$/;
+const SAFE_GAQL_FIELD_PATH_RE = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$/;
 
 const CAMPAIGN_BIDDING_ONEOF_SET = new Set(CAMPAIGN_BIDDING_STRATEGIES);
 const PORTFOLIO_BIDDING_ONEOF_SET = new Set([
@@ -26,7 +34,7 @@ const PORTFOLIO_BIDDING_ONEOF_SET = new Set([
 
 /**
  * Core entity diff specifications.
- * Every GAQL field listed here was verified against google-ads-api v26 schema.
+ * Every GAQL field listed here was verified against google-ads-api v26 fields.d.ts.
  */
 export const CORE_DIFF_ENTITIES = {
   campaign: {
@@ -44,20 +52,35 @@ export const CORE_DIFF_ENTITIES = {
       'campaign.contains_eu_political_advertising',
       'campaign.bidding_strategy_type',
       'campaign.bidding_strategy',
+      'campaign.manual_cpa',
       'campaign.manual_cpc.enhanced_cpc_enabled',
+      'campaign.manual_cpm',
+      'campaign.manual_cpv',
       'campaign.maximize_conversions.target_cpa_micros',
       'campaign.maximize_conversion_value.target_roas',
+      'campaign.maximize_conversion_value.target_roas_tolerance_percent_millis',
       'campaign.target_cpa.target_cpa_micros',
       'campaign.target_cpa.cpc_bid_ceiling_micros',
       'campaign.target_cpa.cpc_bid_floor_micros',
       'campaign.target_roas.target_roas',
       'campaign.target_roas.cpc_bid_ceiling_micros',
       'campaign.target_roas.cpc_bid_floor_micros',
+      'campaign.target_roas.target_roas_tolerance_percent_millis',
       'campaign.target_spend.target_spend_micros',
       'campaign.target_spend.cpc_bid_ceiling_micros',
       'campaign.target_impression_share.location',
       'campaign.target_impression_share.location_fraction_micros',
       'campaign.target_impression_share.cpc_bid_ceiling_micros',
+      'campaign.percent_cpc.cpc_bid_ceiling_micros',
+      'campaign.percent_cpc.enhanced_cpc_enabled',
+      'campaign.commission.commission_rate_micros',
+      'campaign.target_cpc.target_cpc_micros',
+      'campaign.target_cpv',
+      'campaign.target_cpm.target_frequency_goal.target_count',
+      'campaign.target_cpm.target_frequency_goal.time_unit',
+      'campaign.fixed_cpm.goal',
+      'campaign.fixed_cpm.target_frequency_info.target_count',
+      'campaign.fixed_cpm.target_frequency_info.time_unit',
       'campaign.network_settings.target_google_search',
       'campaign.network_settings.target_search_network',
       'campaign.network_settings.target_content_network',
@@ -68,6 +91,9 @@ export const CORE_DIFF_ENTITIES = {
       bidding_strategy_type: 'BiddingStrategyType',
       contains_eu_political_advertising: 'EuPoliticalAdvertisingStatus',
       'target_impression_share.location': 'TargetImpressionShareLocation',
+      'fixed_cpm.goal': 'FixedCpmGoal',
+      'fixed_cpm.target_frequency_info.time_unit': 'FixedCpmTargetFrequencyTimeUnit',
+      'target_cpm.target_frequency_goal.time_unit': 'TargetFrequencyTimeUnit',
     },
     oneofGroups: [
       {
@@ -218,10 +244,21 @@ export const CORE_DIFF_ENTITIES = {
       'bidding_strategy.status',
       'bidding_strategy.type',
       'bidding_strategy.campaign_count',
+      'bidding_strategy.enhanced_cpc',
       'bidding_strategy.target_cpa.target_cpa_micros',
+      'bidding_strategy.target_cpa.cpc_bid_ceiling_micros',
+      'bidding_strategy.target_cpa.cpc_bid_floor_micros',
       'bidding_strategy.target_roas.target_roas',
+      'bidding_strategy.target_roas.cpc_bid_ceiling_micros',
+      'bidding_strategy.target_roas.cpc_bid_floor_micros',
+      'bidding_strategy.target_roas.target_roas_tolerance_percent_millis',
       'bidding_strategy.maximize_conversions.target_cpa_micros',
+      'bidding_strategy.maximize_conversions.cpc_bid_ceiling_micros',
+      'bidding_strategy.maximize_conversions.cpc_bid_floor_micros',
       'bidding_strategy.maximize_conversion_value.target_roas',
+      'bidding_strategy.maximize_conversion_value.cpc_bid_ceiling_micros',
+      'bidding_strategy.maximize_conversion_value.cpc_bid_floor_micros',
+      'bidding_strategy.maximize_conversion_value.target_roas_tolerance_percent_millis',
       'bidding_strategy.target_spend.target_spend_micros',
       'bidding_strategy.target_spend.cpc_bid_ceiling_micros',
       'bidding_strategy.target_impression_share.location',
@@ -310,8 +347,10 @@ export const CORE_DIFF_ENTITIES = {
       'conversion_action.include_in_conversions_metric',
       'conversion_action.counting_type',
       'conversion_action.click_through_lookback_window_days',
+      'conversion_action.view_through_lookback_window_days',
       'conversion_action.value_settings.default_value',
       'conversion_action.value_settings.always_use_default_value',
+      'conversion_action.value_settings.default_currency_code',
     ],
     enumFields: {
       status: 'ConversionActionStatus',
@@ -324,6 +363,61 @@ export const CORE_DIFF_ENTITIES = {
 };
 
 export const DOCUMENTED_CORE_DIFF_ENTITIES = Object.keys(CORE_DIFF_ENTITIES);
+
+function isPlainObject(val) {
+  return Boolean(val) && typeof val === 'object' && !Array.isArray(val) && !ArrayBuffer.isView(val);
+}
+
+/**
+ * Collect leaf field paths matching google-ads-api's recursiveFieldMaskSearch semantics.
+ * Empty plain objects (e.g. manual_cpc: {}) emit the parent key itself.
+ */
+function collectTouchedLeafPaths(obj, prefix = '') {
+  if (!isPlainObject(obj)) return [];
+  const paths = [];
+  for (const [key, value] of Object.entries(obj)) {
+    if (key === 'resource_name' || value === undefined) continue;
+    const path = prefix ? `${prefix}.${key}` : key;
+    if (isPlainObject(value)) {
+      const keys = Object.keys(value).filter(k => value[k] !== undefined);
+      if (keys.length === 0) {
+        paths.push(path);
+      } else {
+        paths.push(...collectTouchedLeafPaths(value, path));
+      }
+    } else {
+      paths.push(path);
+    }
+  }
+  return paths;
+}
+
+/**
+ * Merge a partial nested update payload into its corresponding before-state object
+ * following google-ads-api's leaf update-mask semantics:
+ * - Empty plain objects ({}) replace the branch completely.
+ * - Non-empty plain objects update only specified leaf keys and preserve untouched siblings.
+ * - Arrays and primitives replace the value directly.
+ */
+function mergeNestedAfterWithBefore(beforeVal, afterVal) {
+  if (!isPlainObject(afterVal)) {
+    return afterVal;
+  }
+  const afterKeys = Object.keys(afterVal).filter(k => afterVal[k] !== undefined);
+  if (afterKeys.length === 0) {
+    // Empty sub-object (e.g. manual_cpc: {}) sends parent path in update_mask -> replaces branch
+    return {};
+  }
+  if (!isPlainObject(beforeVal)) {
+    return afterVal;
+  }
+
+  const merged = structuredClone(beforeVal);
+  for (const key of afterKeys) {
+    merged[key] = mergeNestedAfterWithBefore(beforeVal[key], afterVal[key]);
+  }
+  return merged;
+}
 
 function normalizeEnumValue(enumName, val) {
   if (typeof val === 'number' && enums[enumName]?.[val] !== undefined) {
@@ -373,7 +467,7 @@ function sanitizeDiffValue(value) {
 }
 
 function isNonEmptyObject(val) {
-  if (!val || typeof val !== 'object' || Array.isArray(val)) return false;
+  if (!isPlainObject(val)) return false;
   return Object.values(val).some(v => v !== undefined && v !== null);
 }
 
@@ -400,32 +494,73 @@ function extractOneofBefore(beforeRecord, group) {
 }
 
 /**
- * Extract proposed setting of a oneof group from an update resource payload.
+ * Extract proposed setting of a oneof group from an update resource payload,
+ * preserving untouched sibling fields when updating within the same active oneof branch.
  */
-function extractOneofAfter(afterResource, group) {
+function extractOneofAfter(beforeRecord, afterResource, group) {
   const snapshot = {};
   for (const fieldName of group.fields) {
-    if (afterResource[fieldName] !== undefined) {
-      snapshot[fieldName] = afterResource[fieldName];
+    if (afterResource[fieldName] === undefined) continue;
+    const beforeBranch = beforeRecord?.[fieldName];
+    const afterBranch = afterResource[fieldName];
+    // Preserve untouched sibling fields only when the same nested branch was already active
+    if (isPlainObject(beforeBranch) && isNonEmptyObject(beforeBranch) && isPlainObject(afterBranch)) {
+      snapshot[fieldName] = mergeNestedAfterWithBefore(beforeBranch, afterBranch);
+    } else {
+      snapshot[fieldName] = afterBranch;
     }
   }
   return snapshot;
 }
 
 /**
+ * Check whether a leaf path (relative to entity root) was covered by the GAQL SELECT fields.
+ */
+function isLeafPathSelected(leafPath, selectedRelativePaths) {
+  if (selectedRelativePaths.has(leafPath)) return true;
+  // Also allow parent-message selection (e.g. campaign.manual_cpa or bidding_strategy.enhanced_cpc)
+  const parts = leafPath.split('.');
+  for (let i = parts.length - 1; i >= 1; i--) {
+    if (selectedRelativePaths.has(parts.slice(0, i).join('.'))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Check whether every leaf path of a top-level field touched by an update was selected.
+ */
+function isFieldFullySelected(field, afterVal, selectedRelativePaths) {
+  if (isPlainObject(afterVal)) {
+    const leafPaths = collectTouchedLeafPaths({ [field]: afterVal });
+    return leafPaths.every(lp => isLeafPathSelected(lp, selectedRelativePaths));
+  }
+  return isLeafPathSelected(field, selectedRelativePaths);
+}
+
+/**
  * Batch-fetch current entity rows for all update/remove operations targeting core entities.
+ * Dynamically includes valid mutable leaf paths touched by updates, falling back to the
+ * base projection if Google rejects an extra field (recording exactly which paths were selected).
  * Never throws: failures are recorded per entity type so proposals still succeed with 'unknown'.
  *
  * @param {Object} customer - Resolved Google Ads Customer client
  * @param {Array} normalizedOps
- * @returns {Promise<{ recordsByResourceName: Map<string, Object>, warnings: string[] }>}
+ * @returns {Promise<{
+ *   recordsByResourceName: Map<string, Object>,
+ *   selectedPathsByEntity: Map<string, Set<string>>,
+ *   warnings: string[]
+ * }>}
  */
 async function fetchBeforeStates(customer, normalizedOps) {
   const resourceNamesByEntity = new Map();
+  const extraPathsByEntity = new Map();
 
   for (const op of normalizedOps) {
     if (op.operation !== 'update' && op.operation !== 'remove') continue;
-    if (!CORE_DIFF_ENTITIES[op.entity]) continue;
+    const spec = CORE_DIFF_ENTITIES[op.entity];
+    if (!spec) continue;
 
     const rn = op.operation === 'remove'
       ? (typeof op.resource === 'string' ? op.resource : op.resource?.resource_name)
@@ -435,20 +570,44 @@ async function fetchBeforeStates(customer, normalizedOps) {
 
     if (!resourceNamesByEntity.has(op.entity)) {
       resourceNamesByEntity.set(op.entity, new Set());
+      extraPathsByEntity.set(op.entity, new Set());
     }
     resourceNamesByEntity.get(op.entity).add(rn);
+
+    if (op.operation === 'update' && isPlainObject(op.resource)) {
+      const baseSet = new Set(spec.selectFields);
+      const touchedLeaves = collectTouchedLeafPaths(op.resource);
+      for (const leaf of touchedLeaves) {
+        if (!SAFE_GAQL_FIELD_PATH_RE.test(leaf)) continue;
+        const qualified = `${spec.from}.${leaf}`;
+        if (!baseSet.has(qualified)) {
+          extraPathsByEntity.get(op.entity).add(qualified);
+        }
+      }
+    }
   }
 
   const recordsByResourceName = new Map();
+  const selectedPathsByEntity = new Map();
   const warnings = [];
 
   for (const [entity, rnSet] of resourceNamesByEntity.entries()) {
     const spec = CORE_DIFF_ENTITIES[entity];
     const rns = [...rnSet];
     const inList = rns.map(rn => `'${rn.replace(/'/g, "\\'")}'`).join(', ');
-    const query = `SELECT ${spec.selectFields.join(', ')} FROM ${spec.from} WHERE ${spec.resourceNameField} IN (${inList})`;
+    const extras = [...(extraPathsByEntity.get(entity) || [])];
+    const fullSelectFields = [...spec.selectFields, ...extras];
 
-    try {
+    const recordSelected = (fieldsList) => {
+      const prefix = `${spec.from}.`;
+      selectedPathsByEntity.set(
+        entity,
+        new Set(fieldsList.map(f => (f.startsWith(prefix) ? f.slice(prefix.length) : f)))
+      );
+    };
+
+    const runSelect = async (fieldsList) => {
+      const query = `SELECT ${fieldsList.join(', ')} FROM ${spec.from} WHERE ${spec.resourceNameField} IN (${inList})`;
       const rows = await customer.query(query);
       for (const row of rows || []) {
         const entityObj = row?.[spec.from];
@@ -457,12 +616,31 @@ async function fetchBeforeStates(customer, normalizedOps) {
           recordsByResourceName.set(rn, normalizeRecordEnums(entityObj, spec.enumFields));
         }
       }
+      recordSelected(fieldsList);
+    };
+
+    try {
+      await runSelect(fullSelectFields);
     } catch (error) {
+      if (extras.length > 0) {
+        // An extra touched field may be write-only or not selectable in GAQL; retry base projection
+        try {
+          await runSelect(spec.selectFields);
+          warnings.push(
+            `Extended before-state fields (${extras.join(', ')}) could not be selected for ${entity}; ` +
+            `fell back to base projection (unread fields marked unknown).`
+          );
+          continue;
+        } catch (fallbackError) {
+          warnings.push(`Before-state lookup failed for ${entity}: ${fallbackError?.message || String(fallbackError)}`);
+          continue;
+        }
+      }
       warnings.push(`Before-state lookup failed for ${entity}: ${error?.message || String(error)}`);
     }
   }
 
-  return { recordsByResourceName, warnings };
+  return { recordsByResourceName, selectedPathsByEntity, warnings };
 }
 
 /**
@@ -473,7 +651,7 @@ async function fetchBeforeStates(customer, normalizedOps) {
  * @returns {Promise<{ diffs: Array<Object>, beforeRecords: Map<string, Object>, warnings: string[] }>}
  */
 export async function buildOperationDiffs(customer, normalizedOps) {
-  const { recordsByResourceName, warnings } = await fetchBeforeStates(customer, normalizedOps);
+  const { recordsByResourceName, selectedPathsByEntity, warnings } = await fetchBeforeStates(customer, normalizedOps);
   const diffs = [];
 
   for (let i = 0; i < normalizedOps.length; i++) {
@@ -548,7 +726,9 @@ export async function buildOperationDiffs(customer, normalizedOps) {
 
     // operation === 'update'
     const normalizedAfter = normalizeRecordEnums(op.resource || {}, spec.enumFields);
+    const selectedRelativePaths = selectedPathsByEntity.get(entity) || new Set();
     const changes = [];
+    const unreadFields = [];
     const handledFields = new Set(['resource_name']);
 
     // Handle oneof groups first so "before" shows the full old setting
@@ -563,25 +743,50 @@ export async function buildOperationDiffs(customer, normalizedOps) {
       changes.push({
         field: group.name,
         before: extractOneofBefore(beforeRecord, group),
-        after: sanitizeDiffValue(extractOneofAfter(normalizedAfter, group)),
+        after: sanitizeDiffValue(extractOneofAfter(beforeRecord, normalizedAfter, group)),
       });
     }
 
     for (const [field, afterVal] of Object.entries(normalizedAfter)) {
       if (handledFields.has(field) || afterVal === undefined) continue;
+
+      const selected = isFieldFullySelected(field, afterVal, selectedRelativePaths);
+      if (!selected && beforeRecord[field] === undefined) {
+        unreadFields.push(field);
+        changes.push({
+          field,
+          before: 'unknown',
+          after: sanitizeDiffValue(afterVal),
+        });
+        continue;
+      }
+
       const beforeVal = beforeRecord[field] !== undefined ? beforeRecord[field] : null;
+      const mergedAfter = isPlainObject(beforeVal) && isPlainObject(afterVal)
+        ? mergeNestedAfterWithBefore(beforeVal, afterVal)
+        : afterVal;
+
       changes.push({
         field,
         before: beforeVal,
-        after: sanitizeDiffValue(afterVal),
+        after: sanitizeDiffValue(mergedAfter),
       });
     }
 
-    diffs.push({
-      resource_name: rn,
-      diff_status: 'known',
-      changes,
-    });
+    if (unreadFields.length > 0) {
+      diffs.push({
+        resource_name: rn,
+        diff_status: 'unknown',
+        diff_reason: `Before state was not selectable/read for field(s): ${unreadFields.join(', ')}.`,
+        changes,
+      });
+    } else {
+      diffs.push({
+        resource_name: rn,
+        diff_status: 'known',
+        changes,
+      });
+    }
   }
 
   return { diffs, beforeRecords: recordsByResourceName, warnings };

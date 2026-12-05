@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { GoogleAdsApi } from 'google-ads-api';
+import { GoogleAdsApi, googleAdsVersion } from 'google-ads-api';
 import { normalizeCustomerId } from './utils/validation.js';
 import {
   resolveLoginCustomerId,
@@ -8,6 +8,32 @@ import {
   isPermissionError,
   clearAccountResolverCache,
 } from './utils/account-resolver.js';
+
+/**
+ * Build a google-gax clientConfig override that disables automatic gRPC retries
+ * specifically for GoogleAdsService.Mutate (keeping Search/SearchStream retries intact).
+ * Without this override, google-ads-node marks Mutate as "idempotent" and silently
+ * retries DEADLINE_EXCEEDED / UNAVAILABLE underneath apply_changes, which can duplicate
+ * non-idempotent creates even after the single-use proposal token is consumed.
+ */
+export function buildNoMutateRetryClientConfig(apiVersion = googleAdsVersion || 'v26') {
+  return {
+    interfaces: {
+      [`google.ads.googleads.${apiVersion}.services.GoogleAdsService`]: {
+        retry_codes: {
+          non_idempotent: [],
+        },
+        methods: {
+          Mutate: {
+            retry_codes_name: 'non_idempotent',
+            retry_params_name: 'default',
+            timeout_millis: 14400000,
+          },
+        },
+      },
+    },
+  };
+}
 
 // Required environment variables for OAuth 2.0 authentication.
 // Note: Google sunset Google Ads API developer tokens on September 9, 2026;
@@ -137,10 +163,15 @@ export function initializeGoogleAdsClient(credentialOverrides = {}) {
   try {
     // Pass empty string when developer token is omitted so google-ads-api's
     // callHeaders omits the developer-token header cleanly.
+    // Disable automatic gRPC retries specifically on GoogleAdsService.Mutate so
+    // transient UNAVAILABLE/DEADLINE_EXCEEDED responses cannot duplicate writes.
     const client = new GoogleAdsApi({
       client_id: creds.client_id,
       client_secret: creds.client_secret,
       developer_token: creds.developer_token || '',
+      grpc_channel_options: {
+        clientConfig: buildNoMutateRetryClientConfig(),
+      },
     });
 
     clientCache.set(key, client);
