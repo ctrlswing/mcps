@@ -17,6 +17,7 @@ const ALLOWED = new Set([
   'GOOGLE_ADS_DEFAULT_CUSTOMER_ID',
   'GOOGLE_ADS_CUSTOMER_ID',
   'GOOGLE_ADS_READ_ONLY',
+  'GOOGLE_ADS_MCP_MAX_QUERY_BYTES',
 ]);
 const defaultConfigPath = join(homedir(), '.config', 'ctrlswing', 'google-ads.json');
 const legacyConfigPath = join(homedir(), '.config', 'channel47', 'google-ads.json');
@@ -27,6 +28,11 @@ const fail = message => {
   process.exit(1);
 };
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+
+const [nodeMajor, nodeMinor] = process.versions.node.split('.').map(Number);
+if (nodeMajor < 22 || (nodeMajor === 22 && nodeMinor < 12)) {
+  fail(`Node.js >=22.12.0 is required (detected v${process.versions.node}). Upgrade Node.js to 22.12+ LTS.`);
+}
 
 if (process.env.CTRLSWING_GOOGLE_ADS_LAUNCHER_ACTIVE === '1' || process.env.CHANNEL47_GOOGLE_ADS_LAUNCHER_ACTIVE === '1') {
   fail('Circular launcher configuration. Point launcher at the MCP server, not this plugin.');

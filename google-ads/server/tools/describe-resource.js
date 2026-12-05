@@ -2,6 +2,13 @@
  * describe_resource tool
  * Queries GoogleAdsFieldService directly (no account routing) to return field metadata,
  * enum values, query capabilities, and compatible metrics/segments for a resource.
+ *
+ * Adaptive output sizing:
+ *   - Filtered calls, small resources (<= 40 fields), or detail='full' return full field metadata
+ *     (types, enum_values, selectable/filterable/sortable/repeated) plus compatible metrics/segments.
+ *   - Unfiltered large resources (> 40 fields) default to compact summary mode (field_names +
+ *     metric/segment counts) so outputs stay below MCP client truncation limits; follow-up filtered
+ *     calls are served from the in-process cache with 0 API calls.
  */
 
 import { enums } from 'google-ads-api';
@@ -9,6 +16,9 @@ import { searchGoogleAdsFields } from '../utils/field-service.js';
 import { formatSuccess, formatError } from '../utils/response-format.js';
 
 export const RESOURCE_NAME_PATTERN = /^[a-z][a-z0-9_]*$/;
+export const DESCRIBE_SUMMARY_FIELD_THRESHOLD = 40;
+
+const VALID_DETAIL_MODES = new Set(['auto', 'summary', 'full']);
 
 // Process-wide metadata cache: field schemas depend only on API version, not customer/credentials.
 const resourceMetadataCache = new Map();
@@ -177,8 +187,9 @@ async function loadResourceMetadata(resource, _deps = {}) {
  * @param {Object} params
  * @param {string} params.resource - Resource name matching ^[a-z][a-z0-9_]*$
  * @param {string} [params.filter] - Optional case-insensitive substring filter
- * @param {boolean} [params.include_metrics=true] - Include compatible metric names
- * @param {boolean} [params.include_segments=true] - Include compatible segment names
+ * @param {'auto'|'summary'|'full'} [params.detail='auto'] - Output verbosity
+ * @param {boolean} [params.include_metrics] - Include compatible metric names (default: true in full mode, false in summary mode)
+ * @param {boolean} [params.include_segments] - Include compatible segment names (default: true in full mode, false in summary mode)
  * @param {Object} [_deps] - Optional dependency overrides for testing
  * @returns {Promise<Object>} MCP response
  */
@@ -192,38 +203,71 @@ export async function describeResource(params = {}, _deps = {}) {
       : null;
     const filterLower = filter ? filter.toLowerCase() : null;
 
-    const includeMetrics = params.include_metrics !== false;
-    const includeSegments = params.include_segments !== false;
+    const requestedDetail = params.detail ?? 'auto';
+    if (!VALID_DETAIL_MODES.has(requestedDetail)) {
+      throw new Error(`Invalid detail "${requestedDetail}". Must be "auto", "summary", or "full".`);
+    }
 
+    const summaryThreshold = _deps.summaryFieldThreshold ?? DESCRIBE_SUMMARY_FIELD_THRESHOLD;
     const { description, cached } = await loadResourceMetadata(resource, _deps);
 
     const matchesFilter = (name) => !filterLower || name.toLowerCase().includes(filterLower);
+    const matchingFields = description.fields.filter(f => matchesFilter(f.name));
 
-    const fields = description.fields.filter(f => matchesFilter(f.name));
+    const resolvedDetail = requestedDetail === 'auto'
+      ? (!filter && matchingFields.length > summaryThreshold ? 'summary' : 'full')
+      : requestedDetail;
+
+    const includeMetrics = params.include_metrics !== undefined
+      ? Boolean(params.include_metrics)
+      : resolvedDetail === 'full';
+    const includeSegments = params.include_segments !== undefined
+      ? Boolean(params.include_segments)
+      : resolvedDetail === 'full';
+
     const metrics = includeMetrics ? description.metrics.filter(matchesFilter) : [];
     const segments = includeSegments ? description.segments.filter(matchesFilter) : [];
 
-    const data = {
-      resource,
-      fields,
-      ...(description.attribute_resources.length > 0
-        ? { attribute_resources: description.attribute_resources }
-        : {}),
-      ...(includeMetrics ? { metrics } : {}),
-      ...(includeSegments ? { segments } : {}),
-    };
+    const data = resolvedDetail === 'summary'
+      ? {
+          resource,
+          detail: 'summary',
+          field_names: matchingFields.map(f => f.name),
+          ...(description.attribute_resources.length > 0
+            ? { attribute_resources: description.attribute_resources }
+            : {}),
+          metrics_count: description.metrics.length,
+          segments_count: description.segments.length,
+          ...(includeMetrics ? { metrics } : {}),
+          ...(includeSegments ? { segments } : {}),
+          hint:
+            `Summary mode (${matchingFields.length} fields, ${description.metrics.length} metrics, ${description.segments.length} segments). ` +
+            `Pass filter (e.g. "bidding", "status", "cost") for full types, enum_values, capabilities, and matching metrics/segments (served from cache with 0 API calls), or detail="full".`,
+        }
+      : {
+          resource,
+          detail: 'full',
+          fields: matchingFields,
+          ...(description.attribute_resources.length > 0
+            ? { attribute_resources: description.attribute_resources }
+            : {}),
+          ...(includeMetrics ? { metrics } : {}),
+          ...(includeSegments ? { segments } : {}),
+        };
 
     const filterSuffix = filter ? ` matching "${filter}"` : '';
+    const modeSuffix = resolvedDetail === 'summary' ? ' [summary mode]' : '';
     return formatSuccess({
       summary:
-        `Described "${resource}"${filterSuffix}: ${fields.length}/${description.fields.length} fields, ` +
+        `Described "${resource}"${filterSuffix}${modeSuffix}: ${matchingFields.length}/${description.fields.length} fields, ` +
         `${metrics.length}/${description.metrics.length} metrics, ` +
         `${segments.length}/${description.segments.length} segments`,
       data,
       metadata: {
         resource,
+        detail: resolvedDetail,
         filter,
-        field_count: fields.length,
+        field_count: matchingFields.length,
         total_fields: description.fields.length,
         metric_count: metrics.length,
         total_metrics: description.metrics.length,

@@ -216,8 +216,7 @@ export async function resolveCustomerRouting(
 /**
  * Resolve login_customer_id, create a Customer client, and run operationFn(customer, resolution).
  * On a permission error when login_customer_id was not forced explicitly, refreshes the
- * routing cache once; if a different login_customer_id is resolved, retries the operation once,
- * otherwise refuses with the permission error.
+ * routing cache once, then ALWAYS refuses (never silently retries through a different MCC).
  *
  * @template T
  * @param {Object} options
@@ -236,68 +235,70 @@ export async function withResolvedCustomer(
   const creds = getCredentials(credentials);
   const normalizedCustomerId = normalizeCustomerId(customerId, 'customer_id');
 
-  // Legacy test shortcut: if caller provides a direct getCustomerClient override without
-  // routing overrides, still support explicit/direct routing seamlessly.
   const createClient = deps.createCustomerClient ||
-    deps.getCustomerClient ||
     ((cid, lid) => getCustomerClient(cid, lid, creds));
 
-  let resolution;
-  if (deps.resolveRouting) {
-    resolution = await deps.resolveRouting({
-      customerId: normalizedCustomerId,
-      explicitLoginCustomerId,
-      credentials: creds,
-      forceRefresh: false,
-    });
-  } else {
-    resolution = await resolveCustomerRouting(
-      {
-        customerId: normalizedCustomerId,
-        explicitLoginCustomerId,
-        credentials: creds,
-        forceRefresh: false,
-      },
-      deps
-    );
-  }
+  const runResolve = (forceRefresh) => (
+    deps.resolveRouting
+      ? deps.resolveRouting({
+          customerId: normalizedCustomerId,
+          explicitLoginCustomerId,
+          credentials: creds,
+          forceRefresh,
+        })
+      : resolveCustomerRouting(
+          {
+            customerId: normalizedCustomerId,
+            explicitLoginCustomerId,
+            credentials: creds,
+            forceRefresh,
+          },
+          deps
+        )
+  );
 
+  const resolution = await runResolve(false);
   const customer = createClient(normalizedCustomerId, resolution.loginCustomerId);
 
   try {
     const result = await operationFn(customer, resolution);
     return { result, resolution };
   } catch (error) {
-    // Only auto-refresh on permission errors when login_customer_id wasn't forced explicitly
+    // Only refresh cache on permission errors when login_customer_id wasn't forced explicitly.
     if (!isPermissionError(error) || resolution.source === 'explicit') {
       throw error;
     }
 
-    const refreshed = deps.resolveRouting
-      ? await deps.resolveRouting({
-          customerId: normalizedCustomerId,
-          explicitLoginCustomerId,
-          credentials: creds,
-          forceRefresh: true,
-        })
-      : await resolveCustomerRouting(
-          {
-            customerId: normalizedCustomerId,
-            explicitLoginCustomerId,
-            credentials: creds,
-            forceRefresh: true,
-          },
-          deps
-        );
-
-    // If the refreshed routing still points to the same login_customer_id, refuse immediately
-    if (refreshed.loginCustomerId === resolution.loginCustomerId) {
+    // Refresh the routing cache once, then refuse — never silently retry through a different route.
+    let refreshed = null;
+    try {
+      refreshed = await runResolve(true);
+    } catch (refreshError) {
+      // If refresh uncovered routing ambiguity (multiple top-level MCCs), surface that actionable error.
+      if (/Ambiguous login_customer_id/i.test(refreshError?.message || '')) {
+        throw refreshError;
+      }
       throw error;
     }
 
-    const refreshedCustomer = createClient(normalizedCustomerId, refreshed.loginCustomerId);
-    const result = await operationFn(refreshedCustomer, refreshed);
-    return { result, resolution: refreshed };
+    if (refreshed && refreshed.loginCustomerId !== resolution.loginCustomerId) {
+      const routeHint = refreshed.loginCustomerId
+        ? `login_customer_id ${refreshed.loginCustomerId}`
+        : 'direct access';
+      const baseMsg = error?.message || (Array.isArray(error?.errors) ? error.errors.map(e => e?.message).filter(Boolean).join('; ') : String(error));
+      const enriched = new Error(
+        `${baseMsg} (Routing cache refreshed: customer ${normalizedCustomerId} now resolves via ${routeHint}; retry the request to use the updated route.)`
+      );
+      if (error && typeof error === 'object') {
+        if (error.errors) enriched.errors = error.errors;
+        if (error.request_id) enriched.request_id = error.request_id;
+        if (error.code !== undefined) enriched.code = error.code;
+        enriched.cause = error;
+      }
+      throw enriched;
+    }
+
+    throw error;
   }
 }
 

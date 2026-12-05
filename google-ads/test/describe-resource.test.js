@@ -250,6 +250,80 @@ describe('describeResource', () => {
     assert.deepEqual(body.data.segments, ['segments.date']);
   });
 
+  test('switches to compact summary mode for unfiltered large resources (>40 fields) and serves follow-up filtered full calls from cache', async () => {
+    let apiCalls = 0;
+    const largeFields = Array.from({ length: 50 }, (_, i) => ({
+      name: i === 0 ? 'campaign.status' : `campaign.field_${String(i).padStart(2, '0')}`,
+      category: 3,
+      data_type: i === 0 ? 5 : 11,
+      enum_values: i === 0 ? ['ENABLED', 'PAUSED', 'REMOVED'] : [],
+      selectable: true,
+      filterable: true,
+      sortable: true,
+      is_repeated: false,
+    }));
+    const largeResourceRow = {
+      name: 'campaign',
+      category: 2,
+      metrics: Array.from({ length: 100 }, (_, i) => `metrics.m_${i}`),
+      segments: Array.from({ length: 40 }, (_, i) => `segments.s_${i}`),
+      attribute_resources: ['campaign_budget'],
+    };
+
+    const mockSearchFields = async (q) => {
+      apiCalls++;
+      if (q.includes("WHERE name = 'campaign'")) return [largeResourceRow];
+      if (q.includes("WHERE name LIKE 'campaign.%'")) return largeFields;
+      return [];
+    };
+
+    // Unfiltered large resource defaults to compact summary mode
+    const summaryRes = await describeResource({ resource: 'campaign' }, { searchGoogleAdsFields: mockSearchFields });
+    assert.equal(summaryRes.isError, undefined);
+    assert.equal(apiCalls, 2);
+    const summaryBody = JSON.parse(summaryRes.content[0].text);
+    assert.equal(summaryBody.data.detail, 'summary');
+    assert.equal(summaryBody.metadata.detail, 'summary');
+    assert.equal(summaryBody.data.field_names.length, 50);
+    assert.equal('fields' in summaryBody.data, false);
+    assert.equal('metrics' in summaryBody.data, false);
+    assert.equal('segments' in summaryBody.data, false);
+    assert.equal(summaryBody.data.metrics_count, 100);
+    assert.equal(summaryBody.data.segments_count, 40);
+    assert.match(summaryBody.data.hint, /Pass filter/);
+
+    // Follow-up filtered call gets FULL metadata (types + enum_values) from cache with 0 extra API calls
+    const filteredRes = await describeResource(
+      { resource: 'campaign', filter: 'status' },
+      { searchGoogleAdsFields: mockSearchFields }
+    );
+    assert.equal(apiCalls, 2); // 0 new API calls
+    const filteredBody = JSON.parse(filteredRes.content[0].text);
+    assert.equal(filteredBody.data.detail, 'full');
+    assert.equal(filteredBody.metadata.cached, true);
+    assert.equal(filteredBody.data.fields.length, 1);
+    assert.deepEqual(filteredBody.data.fields[0].enum_values, ['ENABLED', 'PAUSED', 'REMOVED']);
+
+    // Explicit detail='full' returns full metadata unfiltered (still cached)
+    const fullRes = await describeResource(
+      { resource: 'campaign', detail: 'full' },
+      { searchGoogleAdsFields: mockSearchFields }
+    );
+    assert.equal(apiCalls, 2);
+    const fullBody = JSON.parse(fullRes.content[0].text);
+    assert.equal(fullBody.data.detail, 'full');
+    assert.equal(fullBody.data.fields.length, 50);
+    assert.equal(fullBody.data.metrics.length, 100);
+    assert.equal(fullBody.data.segments.length, 40);
+  });
+
+  test('rejects invalid detail parameter', async () => {
+    const res = await describeResource({ resource: 'campaign', detail: 'verbose' });
+    assert.equal(res.isError, true);
+    const body = JSON.parse(res.content[0].text);
+    assert.match(body.error.message, /Invalid detail/);
+  });
+
   test('is exposed as read-only tool in both standard and read-only server modes', async () => {
     const roTools = getTools({ readOnly: true });
     const descTool = roTools.find(t => t.name === 'describe_resource');

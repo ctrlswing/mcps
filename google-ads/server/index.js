@@ -34,6 +34,25 @@ const { version: SERVER_VERSION } = JSON.parse(
   readFileSync(new URL('../package.json', import.meta.url), 'utf8')
 );
 const SERVER_NAME = 'google-ads-mcp';
+export const MIN_NODE_MAJOR = 22;
+export const MIN_NODE_MINOR = 12;
+
+/**
+ * Verify Node.js runtime meets google-ads-api 26.x minimum requirement (>=22.12.0).
+ * @param {string} [versionString=process.versions.node]
+ * @returns {{ supported: boolean, current: string, required: string }}
+ */
+export function checkNodeVersion(versionString = process.versions.node) {
+  const [majorStr = '0', minorStr = '0'] = String(versionString).replace(/^v/, '').split('.');
+  const major = Number(majorStr);
+  const minor = Number(minorStr);
+  const supported = major > MIN_NODE_MAJOR || (major === MIN_NODE_MAJOR && minor >= MIN_NODE_MINOR);
+  return {
+    supported,
+    current: String(versionString).replace(/^v/, ''),
+    required: `${MIN_NODE_MAJOR}.${MIN_NODE_MINOR}.0`,
+  };
+}
 
 /**
  * Redirect stdout console methods to stderr so library logging
@@ -173,6 +192,15 @@ function isMainModule() {
 // Start server when executed directly
 async function main() {
   installStdioLoggingGuard();
+
+  const nodeCheck = checkNodeVersion();
+  if (!nodeCheck.supported) {
+    console.error(
+      `${SERVER_NAME} requires Node.js >=${nodeCheck.required} (detected v${nodeCheck.current}). ` +
+      `Upgrade Node.js to 22.12+ LTS (required by google-ads-api 26.x).`
+    );
+    process.exit(1);
+  }
 
   const { valid, missing } = validateEnvironment();
   if (!valid) {

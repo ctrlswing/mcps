@@ -5,7 +5,7 @@
 export const SERVER_INSTRUCTIONS =
   'Google Ads MCP server. Call list_accounts first to discover 10-digit customer IDs (dashes/spaces accepted). ' +
   'Use describe_resource to inspect field types, enums, and compatible metrics/segments before building queries or writes. ' +
-  'Use query for GAQL SELECT reports; responses keep raw Google Ads API values (fields ending in _micros plus average_cpc, average_cpm, average_cpv, average_cpe, average_cost, cost_per_conversion, and cost_per_all_conversions are in micros — divide by 1,000,000; conversions_value is in account currency). ' +
+  'query returns raw Google Ads API values (no automatic micros conversion; see query description). ' +
   'Validate writes with dry_run=true before applying mutations.';
 
 export const ALL_TOOLS = [
@@ -33,6 +33,11 @@ export const ALL_TOOLS = [
         include_closed_accounts: {
           type: 'boolean',
           description: 'Include CLOSED and CANCELED accounts',
+          default: false
+        },
+        refresh: {
+          type: 'boolean',
+          description: 'Bypass the 1-hour account cache and re-discover accessible accounts',
           default: false
         }
       }
@@ -73,7 +78,7 @@ export const ALL_TOOLS = [
   },
   {
     name: 'describe_resource',
-    description: 'Inspect a Google Ads resource schema from GoogleAdsFieldService (no account routing). Returns field types, enum values, selectable/filterable/sortable/repeated flags, and compatible metric/segment names. Use filter to keep output small.',
+    description: 'Inspect a Google Ads resource schema via GoogleAdsFieldService (cached per process, no account routing). Returns full types/enums/flags/metrics/segments when filtered or <=40 fields; large unfiltered resources default to field names + counts.',
     annotations: {
       readOnlyHint: true,
       destructiveHint: false,
@@ -85,21 +90,25 @@ export const ALL_TOOLS = [
       properties: {
         resource: {
           type: 'string',
-          description: 'Google Ads resource name matching ^[a-z][a-z0-9_]*$ (e.g. "campaign", "ad_group", "ad_group_criterion")'
+          description: 'Resource name matching ^[a-z][a-z0-9_]*$ (e.g. "campaign", "ad_group")'
         },
         filter: {
           type: 'string',
-          description: 'Optional case-insensitive substring filter applied to field, metric, and segment names'
+          description: 'Case-insensitive substring filter for field, metric, and segment names'
+        },
+        detail: {
+          type: 'string',
+          enum: ['auto', 'summary', 'full'],
+          description: 'auto (summary if unfiltered >40 fields), summary (names only), or full',
+          default: 'auto'
         },
         include_metrics: {
           type: 'boolean',
-          description: 'Include compatible metric names (default: true)',
-          default: true
+          description: 'Include compatible metric names (default: true in full, false in summary)'
         },
         include_segments: {
           type: 'boolean',
-          description: 'Include compatible segment names (default: true)',
-          default: true
+          description: 'Include compatible segment names (default: true in full, false in summary)'
         }
       },
       required: ['resource']

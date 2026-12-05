@@ -13,6 +13,7 @@ import {
   normalizeCustomerStatus,
   isClosedOrCanceledStatus,
   isPermissionError,
+  DEFAULT_CACHE_TTL_MS,
 } from '../server/utils/account-resolver.js';
 import { listAccounts } from '../server/tools/list-accounts.js';
 import { runGaqlQuery } from '../server/tools/gaql-query.js';
@@ -245,7 +246,7 @@ describe('Account resolver 4-step routing', () => {
     assert.equal(res.source, 'direct');
   });
 
-  test('refreshes cache once on permission error, switches to newly discovered MCC, and succeeds', async () => {
+  test('refreshes cache once on permission error, then refuses (never silently retries through a different MCC); next call uses refreshed route', async () => {
     let phase = 1;
     let discoveryCalls = 0;
     const attemptedLoginIds = [];
@@ -261,7 +262,6 @@ describe('Account resolver 4-step routing', () => {
       },
       createCustomerClient: (cid, lid) => ({
         query: async (q) => {
-          // Discovery queries target the MCC itself
           if (q.includes('FROM customer_client')) {
             if (cid === '1111111111') {
               return phase === 1
@@ -278,7 +278,6 @@ describe('Account resolver 4-step routing', () => {
               { customer_client: { id: '5555555555', descriptive_name: 'Client', manager: false, status: 'ENABLED', level: 1 } },
             ];
           }
-          // Actual campaign query
           attemptedLoginIds.push(lid);
           if (lid === '1111111111') {
             const err = new Error('User does not have permission');
@@ -298,13 +297,25 @@ describe('Account resolver 4-step routing', () => {
     // Account moves to 2222222222 in phase 2
     phase = 2;
 
+    // First call hits permission error, refreshes cache once, and REFUSES (does NOT silently re-run on 2222222222)
+    await assert.rejects(
+      () => withResolvedCustomer(
+        { customerId: '5555555555' },
+        (customer) => customer.query('SELECT campaign.id FROM campaign'),
+        deps
+      ),
+      /Routing cache refreshed.*2222222222/
+    );
+    assert.equal(discoveryCalls, 2); // refreshed once
+    assert.deepEqual(attemptedLoginIds, ['1111111111']); // did NOT auto-execute on new MCC
+
+    // Explicit follow-up call immediately uses the refreshed route without another discovery
     const { result, resolution } = await withResolvedCustomer(
       { customerId: '5555555555' },
       (customer) => customer.query('SELECT campaign.id FROM campaign'),
       deps
     );
-
-    assert.equal(discoveryCalls, 2); // refreshed once
+    assert.equal(discoveryCalls, 2); // served from refreshed cache
     assert.deepEqual(attemptedLoginIds, ['1111111111', '2222222222']);
     assert.equal(resolution.loginCustomerId, '2222222222');
     assert.equal(resolution.source, 'hierarchy');
@@ -490,6 +501,30 @@ describe('Routing metadata in query and mutate responses', () => {
 });
 
 describe('Utility helpers', () => {
+  test('DEFAULT_CACHE_TTL_MS is 60 minutes and list_accounts refresh=true bypasses cache', async () => {
+    assert.equal(DEFAULT_CACHE_TTL_MS, 60 * 60 * 1000);
+
+    let listCalls = 0;
+    const deps = {
+      listAccessibleCustomers: async () => {
+        listCalls++;
+        return { resource_names: ['customers/1000000001'] };
+      },
+      createCustomerClient: () => ({
+        query: async () => [
+          { customer_client: { id: '1000000001', descriptive_name: 'Direct', manager: false, status: 'ENABLED', level: 0 } },
+        ],
+      }),
+    };
+
+    await listAccounts({}, deps);
+    await listAccounts({}, deps);
+    assert.equal(listCalls, 1);
+
+    await listAccounts({ refresh: true }, deps);
+    assert.equal(listCalls, 2);
+  });
+
   test('normalizeCustomerStatus and isClosedOrCanceledStatus handle numeric and string statuses', () => {
     assert.equal(normalizeCustomerStatus(2), 'ENABLED');
     assert.equal(normalizeCustomerStatus(3), 'CANCELED');

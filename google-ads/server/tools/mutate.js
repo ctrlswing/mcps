@@ -155,15 +155,6 @@ export async function mutate(params = {}, _deps = {}) {
   let response;
   let resolution;
   try {
-    const routingDeps = { ..._deps };
-    if (_deps.getCustomerClient && !_deps.resolveRouting && !_deps.listAccessibleCustomers) {
-      routingDeps.resolveRouting = async ({ explicitLoginCustomerId }) => ({
-        loginCustomerId: explicitLoginCustomerId || null,
-        source: explicitLoginCustomerId ? 'explicit' : 'direct',
-        fromCache: false,
-      });
-    }
-
     const outcome = await withResolvedCustomer(
       {
         customerId: customer_id,
@@ -173,7 +164,7 @@ export async function mutate(params = {}, _deps = {}) {
         partial_failure,
         validate_only: dry_run
       }),
-      routingDeps
+      _deps
     );
     response = outcome.result;
     resolution = outcome.resolution;

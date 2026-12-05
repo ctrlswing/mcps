@@ -4,6 +4,35 @@ import { getCustomerId } from '../utils/validation.js';
 
 export const DEFAULT_QUERY_LIMIT = 100;
 export const MAX_QUERY_LIMIT = 10000;
+export const DEFAULT_MAX_QUERY_BYTES = 64 * 1024; // 64 KB (~16k-18k tokens)
+
+/**
+ * Resolve maximum response byte cap from override, env var, or default (64 KB).
+ * @param {number} [overrideBytes]
+ * @returns {number}
+ */
+export function getMaxQueryBytes(overrideBytes) {
+  if (overrideBytes !== undefined && overrideBytes !== null) {
+    const n = Number(overrideBytes);
+    if (!Number.isInteger(n) || n < 1024) {
+      throw new Error(`Invalid maxResponseBytes: must be an integer >= 1024, got "${overrideBytes}"`);
+    }
+    return n;
+  }
+
+  const envVal = process.env.GOOGLE_ADS_MCP_MAX_QUERY_BYTES;
+  if (envVal !== undefined && envVal !== '') {
+    const n = Number(envVal);
+    if (!Number.isInteger(n) || n < 1024) {
+      throw new Error(
+        `Invalid GOOGLE_ADS_MCP_MAX_QUERY_BYTES: must be an integer >= 1024, got "${envVal}"`
+      );
+    }
+    return n;
+  }
+
+  return DEFAULT_MAX_QUERY_BYTES;
+}
 
 /**
  * Find top-level keyword clauses outside single/double-quoted string literals.
@@ -44,7 +73,6 @@ function findQueryClauses(query) {
       continue;
     }
 
-    // Check word boundary before index i
     const prevIsWord = i > 0 && /[A-Za-z0-9_]/.test(query[i - 1]);
     if (prevIsWord) {
       continue;
@@ -152,6 +180,33 @@ export function flattenRow(row, prefix = '') {
 }
 
 /**
+ * Fit flattened rows within a serialized response byte budget on row boundaries.
+ * Always keeps at least 1 row if rows are non-empty so single wide rows remain inspectable.
+ *
+ * @param {Array<Object>} flattenedRows
+ * @param {number} maxBytes
+ * @param {number} envelopeOverheadBytes
+ * @returns {{ rows: Array<Object>, truncatedByBytes: boolean }}
+ */
+function capRowsToByteBudget(flattenedRows, maxBytes, envelopeOverheadBytes) {
+  const rows = [];
+  let usedBytes = envelopeOverheadBytes;
+  let truncatedByBytes = false;
+
+  for (let i = 0; i < flattenedRows.length; i++) {
+    const rowBytes = Buffer.byteLength(JSON.stringify(flattenedRows[i]), 'utf8') + (rows.length > 0 ? 1 : 0);
+    if (rows.length > 0 && usedBytes + rowBytes > maxBytes) {
+      truncatedByBytes = true;
+      break;
+    }
+    rows.push(flattenedRows[i]);
+    usedBytes += rowBytes;
+  }
+
+  return { rows, truncatedByBytes };
+}
+
+/**
  * Execute raw GAQL SELECT queries.
  *
  * @param {Object} params
@@ -180,21 +235,12 @@ export async function runGaqlQuery(params = {}, _deps = {}) {
     }
 
     const customerId = getCustomerId(params);
+    const maxResponseBytes = getMaxQueryBytes(_deps.maxResponseBytes);
     const { finalQuery, effectiveLimit, fetchLimit } = prepareGaqlQuery(
       query,
       params.limit,
       MAX_QUERY_LIMIT
     );
-
-    const routingDeps = { ..._deps };
-    // Preserve unit tests that pass a simple getCustomerClient mock without routing discovery
-    if (_deps.getCustomerClient && !_deps.resolveRouting && !_deps.listAccessibleCustomers) {
-      routingDeps.resolveRouting = async ({ explicitLoginCustomerId }) => ({
-        loginCustomerId: explicitLoginCustomerId || null,
-        source: explicitLoginCustomerId ? 'explicit' : 'direct',
-        fromCache: false,
-      });
-    }
 
     const startTime = Date.now();
     const { result: rawResults, resolution } = await withResolvedCustomer(
@@ -203,12 +249,12 @@ export async function runGaqlQuery(params = {}, _deps = {}) {
         explicitLoginCustomerId: params.login_customer_id,
       },
       (customer) => customer.query(finalQuery),
-      routingDeps
+      _deps
     );
     const executionTime = Date.now() - startTime;
 
     const probeEnabled = fetchLimit > effectiveLimit;
-    const queryTruncated = probeEnabled
+    const truncatedByRowLimit = probeEnabled
       ? rawResults.length > effectiveLimit
       : rawResults.length >= effectiveLimit;
 
@@ -216,12 +262,64 @@ export async function runGaqlQuery(params = {}, _deps = {}) {
       ? rawResults.slice(0, effectiveLimit)
       : rawResults;
 
-    const data = trimmedResults.map(row => flattenRow(row));
-    const rowCount = data.length;
-    const fields = data.length > 0 ? Object.keys(data[0]) : [];
+    const rowsFetched = trimmedResults.length;
+    const flattenedRows = trimmedResults.map(row => flattenRow(row));
+    const fields = flattenedRows.length > 0 ? Object.keys(flattenedRows[0]) : [];
 
-    return formatSuccess({
-      summary: `Query returned ${rowCount} row${rowCount !== 1 ? 's' : ''} in ${executionTime}ms`,
+    const queryPreview = finalQuery.length > 200
+      ? finalQuery.substring(0, 200) + '...'
+      : finalQuery;
+
+    // Measure worst-case JSON envelope overhead (with fields + metadata + truncation warning)
+    const sampleEnvelope = formatSuccess({
+      summary: `Query returned ${rowsFetched} rows (truncated at ${maxResponseBytes} byte cap; ${rowsFetched} fetched) in ${executionTime}ms`,
+      data: { rows: [], fields },
+      metadata: {
+        customer_id: customerId,
+        login_customer_id: resolution.loginCustomerId,
+        login_customer_source: resolution.source,
+        row_count: rowsFetched,
+        rows_fetched: rowsFetched,
+        field_count: fields.length,
+        execution_time_ms: executionTime,
+        limit_applied: effectiveLimit,
+        query_truncated: true,
+        truncation_reason: 'byte_limit',
+        response_bytes: maxResponseBytes,
+        max_response_bytes: maxResponseBytes,
+        query_preview: queryPreview,
+        warnings: [
+          `Response truncated at ${maxResponseBytes} byte cap (returning ${rowsFetched} of ${rowsFetched} fetched rows). Narrow SELECT fields, add WHERE filters, or reduce LIMIT.`
+        ],
+      },
+    });
+    const envelopeOverheadBytes = Buffer.byteLength(sampleEnvelope.content[0].text, 'utf8');
+
+    const { rows: data, truncatedByBytes } = capRowsToByteBudget(
+      flattenedRows,
+      maxResponseBytes,
+      envelopeOverheadBytes
+    );
+
+    const rowCount = data.length;
+    const queryTruncated = truncatedByRowLimit || truncatedByBytes;
+    const truncationReason = truncatedByBytes
+      ? 'byte_limit'
+      : (truncatedByRowLimit ? 'row_limit' : null);
+
+    const warnings = [];
+    if (truncatedByBytes) {
+      warnings.push(
+        `Response truncated at ${maxResponseBytes} byte cap (returning ${rowCount} of ${rowsFetched} fetched rows). Narrow SELECT fields, add WHERE filters, or reduce LIMIT.`
+      );
+    }
+
+    const summary = truncatedByBytes
+      ? `Query returned ${rowCount} of ${rowsFetched} fetched rows (truncated at ${maxResponseBytes} byte cap) in ${executionTime}ms`
+      : `Query returned ${rowCount} row${rowCount !== 1 ? 's' : ''} in ${executionTime}ms`;
+
+    const buildResponse = (responseBytes) => formatSuccess({
+      summary,
       data: {
         rows: data,
         fields
@@ -231,15 +329,29 @@ export async function runGaqlQuery(params = {}, _deps = {}) {
         login_customer_id: resolution.loginCustomerId,
         login_customer_source: resolution.source,
         row_count: rowCount,
+        rows_fetched: rowsFetched,
         field_count: fields.length,
         execution_time_ms: executionTime,
         limit_applied: effectiveLimit,
         query_truncated: queryTruncated,
-        query_preview: finalQuery.length > 200
-          ? finalQuery.substring(0, 200) + '...'
-          : finalQuery
+        truncation_reason: truncationReason,
+        response_bytes: responseBytes,
+        max_response_bytes: maxResponseBytes,
+        query_preview: queryPreview,
+        warnings,
       }
     });
+
+    // Compute exact UTF-8 response_bytes in two quick passes (handles digit-width boundary)
+    let response = buildResponse(0);
+    let measured = Buffer.byteLength(response.content[0].text, 'utf8');
+    response = buildResponse(measured);
+    const finalMeasured = Buffer.byteLength(response.content[0].text, 'utf8');
+    if (finalMeasured !== measured) {
+      response = buildResponse(finalMeasured);
+    }
+
+    return response;
   } catch (error) {
     return formatError(error);
   }

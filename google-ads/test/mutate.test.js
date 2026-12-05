@@ -10,6 +10,7 @@ import {
   processMutateResponse,
   extractResultResourceName,
 } from '../server/tools/mutate.js';
+import { createMockRoutingDeps } from './fixtures.js';
 
 describe('extractResultResourceName', () => {
   test('extracts from campaign_result via response discriminant', () => {
@@ -108,7 +109,7 @@ describe('mutate tool', () => {
       request_id: 'req-failed-rpc',
     };
 
-    const mockGetCustomerClient = () => ({
+    const deps = createMockRoutingDeps({
       mutateResources: async () => {
         throw thrownGoogleAdsFailure;
       },
@@ -124,7 +125,7 @@ describe('mutate tool', () => {
           { entity: 'campaign', operation: 'update', resource: { resource_name: 'customers/1234567890/campaigns/2', status: 'PAUSED' } },
         ],
       },
-      { getCustomerClient: mockGetCustomerClient }
+      deps
     );
 
     assert.equal(result.isError, true);
@@ -136,7 +137,7 @@ describe('mutate tool', () => {
   });
 
   test('reports accurate partial success from normal API response', async () => {
-    const mockGetCustomerClient = () => ({
+    const deps = createMockRoutingDeps({
       mutateResources: async () => ({
         mutate_operation_responses: [
           { campaign_result: { resource_name: 'customers/1234567890/campaigns/1' }, response: 'campaign_result' },
@@ -164,7 +165,7 @@ describe('mutate tool', () => {
           { entity: 'campaign', operation: 'update', resource: { resource_name: 'customers/1234567890/campaigns/2', status: 'PAUSED' } },
         ],
       },
-      { getCustomerClient: mockGetCustomerClient }
+      deps
     );
 
     assert.equal(result.isError, undefined);

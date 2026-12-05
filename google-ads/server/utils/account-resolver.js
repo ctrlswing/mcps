@@ -18,7 +18,7 @@ import { buildQuery, TEMPLATES } from './gaql-templates.js';
 import { redactSecrets } from './response-format.js';
 
 export const DEFAULT_WALK_CONCURRENCY = 4;
-export const DEFAULT_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
+export const DEFAULT_CACHE_TTL_MS = 60 * 60 * 1000; // 60 minutes
 
 const CLOSED_OR_CANCELED_STATUSES = new Set(['CLOSED', 'CANCELED', 'CANCELLED']);
 

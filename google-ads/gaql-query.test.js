@@ -1,11 +1,24 @@
-import { test, describe } from 'node:test';
+import { test, describe, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   runGaqlQuery,
   prepareGaqlQuery,
   flattenRow,
+  getMaxQueryBytes,
   MAX_QUERY_LIMIT,
+  DEFAULT_MAX_QUERY_BYTES,
 } from './server/tools/gaql-query.js';
+import { createMockRoutingDeps } from './test/fixtures.js';
+
+const originalMaxBytesEnv = process.env.GOOGLE_ADS_MCP_MAX_QUERY_BYTES;
+
+afterEach(() => {
+  if (originalMaxBytesEnv === undefined) {
+    delete process.env.GOOGLE_ADS_MCP_MAX_QUERY_BYTES;
+  } else {
+    process.env.GOOGLE_ADS_MCP_MAX_QUERY_BYTES = originalMaxBytesEnv;
+  }
+});
 
 describe('prepareGaqlQuery', () => {
   test('appends LIMIT with +1 probe when query has no LIMIT', () => {
@@ -101,10 +114,24 @@ describe('flattenRow', () => {
   });
 });
 
+describe('getMaxQueryBytes', () => {
+  test('defaults to 64 KB and respects GOOGLE_ADS_MCP_MAX_QUERY_BYTES env var', () => {
+    delete process.env.GOOGLE_ADS_MCP_MAX_QUERY_BYTES;
+    assert.equal(getMaxQueryBytes(), DEFAULT_MAX_QUERY_BYTES);
+    assert.equal(DEFAULT_MAX_QUERY_BYTES, 64 * 1024);
+
+    process.env.GOOGLE_ADS_MCP_MAX_QUERY_BYTES = '16384';
+    assert.equal(getMaxQueryBytes(), 16384);
+
+    process.env.GOOGLE_ADS_MCP_MAX_QUERY_BYTES = '500';
+    assert.throws(() => getMaxQueryBytes(), /Invalid GOOGLE_ADS_MCP_MAX_QUERY_BYTES/);
+  });
+});
+
 describe('runGaqlQuery', () => {
   test('allows queries containing REMOVED, update, create, or delete in clauses/identifiers', async () => {
     let executedQuery = null;
-    const mockGetCustomerClient = () => ({
+    const deps = createMockRoutingDeps({
       query: async (q) => {
         executedQuery = q;
         return [{ campaign: { id: '1', status: 'ENABLED' } }];
@@ -117,19 +144,19 @@ describe('runGaqlQuery', () => {
         query: "SELECT campaign.id, campaign.status FROM campaign WHERE campaign.status != 'REMOVED' AND campaign.name != 'create update delete'",
         limit: 10,
       },
-      { getCustomerClient: mockGetCustomerClient }
+      deps
     );
 
     assert.equal(res.isError, undefined);
     assert.ok(executedQuery.includes("campaign.status != 'REMOVED'"));
     assert.ok(executedQuery.endsWith('LIMIT 11'));
 
-    // Output is compact JSON (no pretty-printing newlines)
     assert.equal(res.content[0].text.includes('\n'), false);
     const parsed = JSON.parse(res.content[0].text);
     assert.equal(parsed.success, true);
     assert.equal(parsed.metadata.customer_id, '1234567890');
     assert.equal(parsed.metadata.query_truncated, false);
+    assert.equal(parsed.metadata.truncation_reason, null);
   });
 
   test('rejects non-SELECT queries as isError tool result', async () => {
@@ -145,7 +172,7 @@ describe('runGaqlQuery', () => {
   });
 
   test('sets query_truncated=false when exact limit rows exist (no extra row returned)', async () => {
-    const mockGetCustomerClient = () => ({
+    const deps = createMockRoutingDeps({
       query: async () => [
         { campaign: { id: '1' } },
         { campaign: { id: '2' } },
@@ -158,18 +185,20 @@ describe('runGaqlQuery', () => {
         query: 'SELECT campaign.id FROM campaign',
         limit: 2,
       },
-      { getCustomerClient: mockGetCustomerClient }
+      deps
     );
 
     const parsed = JSON.parse(res.content[0].text);
     assert.equal(parsed.data.rows.length, 2);
     assert.equal(parsed.metadata.row_count, 2);
+    assert.equal(parsed.metadata.rows_fetched, 2);
     assert.equal(parsed.metadata.limit_applied, 2);
     assert.equal(parsed.metadata.query_truncated, false);
+    assert.equal(parsed.metadata.truncation_reason, null);
   });
 
   test('sets query_truncated=true and trims probe row when limit+1 rows returned', async () => {
-    const mockGetCustomerClient = () => ({
+    const deps = createMockRoutingDeps({
       query: async () => [
         { campaign: { id: '1' } },
         { campaign: { id: '2' } },
@@ -183,24 +212,91 @@ describe('runGaqlQuery', () => {
         query: 'SELECT campaign.id FROM campaign',
         limit: 2,
       },
-      { getCustomerClient: mockGetCustomerClient }
+      deps
     );
 
     const parsed = JSON.parse(res.content[0].text);
     assert.equal(parsed.data.rows.length, 2);
     assert.equal(parsed.metadata.row_count, 2);
+    assert.equal(parsed.metadata.rows_fetched, 2);
     assert.equal(parsed.metadata.query_truncated, true);
+    assert.equal(parsed.metadata.truncation_reason, 'row_limit');
+  });
+
+  test('enforces byte cap on row boundaries with honest query_truncated and truncation_reason=byte_limit', async () => {
+    const wideRows = Array.from({ length: 50 }, (_, i) => ({
+      campaign: {
+        id: String(1000000 + i),
+        name: `Campaign ${i} ${'x'.repeat(200)}`,
+        status: 'ENABLED',
+      },
+      metrics: { cost_micros: 123456789 },
+    }));
+
+    const deps = {
+      ...createMockRoutingDeps({ query: async () => wideRows }),
+      maxResponseBytes: 4096,
+    };
+
+    const res = await runGaqlQuery(
+      {
+        customer_id: '1234567890',
+        query: 'SELECT campaign.id, campaign.name, campaign.status, metrics.cost_micros FROM campaign',
+        limit: 100,
+      },
+      deps
+    );
+
+    assert.equal(res.isError, undefined);
+    const rawText = res.content[0].text;
+    const actualBytes = Buffer.byteLength(rawText, 'utf8');
+    assert.ok(actualBytes <= 4096, `Expected <= 4096 bytes, got ${actualBytes}`);
+
+    const parsed = JSON.parse(rawText);
+    assert.equal(parsed.metadata.query_truncated, true);
+    assert.equal(parsed.metadata.truncation_reason, 'byte_limit');
+    assert.equal(parsed.metadata.rows_fetched, 50);
+    assert.ok(parsed.metadata.row_count > 0 && parsed.metadata.row_count < 50);
+    assert.equal(parsed.data.rows.length, parsed.metadata.row_count);
+    assert.equal(parsed.metadata.response_bytes, actualBytes);
+    assert.equal(parsed.metadata.max_response_bytes, 4096);
+    assert.ok(parsed.metadata.warnings.some(w => w.includes('4096 byte cap')));
+  });
+
+  test('always returns at least 1 row when a single row exceeds the byte cap while keeping query_truncated honest', async () => {
+    const hugeRows = [
+      { campaign: { id: '1', name: 'y'.repeat(2000) } },
+      { campaign: { id: '2', name: 'z'.repeat(2000) } },
+    ];
+    const deps = {
+      ...createMockRoutingDeps({ query: async () => hugeRows }),
+      maxResponseBytes: 1500,
+    };
+
+    const res = await runGaqlQuery(
+      { customer_id: '1234567890', query: 'SELECT campaign.id, campaign.name FROM campaign', limit: 10 },
+      deps
+    );
+
+    const parsed = JSON.parse(res.content[0].text);
+    assert.equal(parsed.data.rows.length, 1);
+    assert.equal(parsed.metadata.rows_fetched, 2);
+    assert.equal(parsed.metadata.query_truncated, true);
+    assert.equal(parsed.metadata.truncation_reason, 'byte_limit');
   });
 
   test('reports accurate truncation at 10,000 cap without fetching 10,001', async () => {
     let executedQuery = null;
     const rows10k = Array.from({ length: 10000 }, (_, i) => ({ campaign: { id: String(i) } }));
-    const mockGetCustomerClient = () => ({
-      query: async (q) => {
-        executedQuery = q;
-        return rows10k;
-      },
-    });
+    const deps = {
+      ...createMockRoutingDeps({
+        query: async (q) => {
+          executedQuery = q;
+          return rows10k;
+        },
+      }),
+      maxResponseBytes: 5 * 1024 * 1024, // raise byte cap so we specifically test the 10k row cap
+    };
 
     const res = await runGaqlQuery(
       {
@@ -208,12 +304,13 @@ describe('runGaqlQuery', () => {
         query: 'SELECT campaign.id FROM campaign',
         limit: 10000,
       },
-      { getCustomerClient: mockGetCustomerClient }
+      deps
     );
 
     assert.equal(executedQuery, 'SELECT campaign.id FROM campaign LIMIT 10000');
     const parsed = JSON.parse(res.content[0].text);
     assert.equal(parsed.metadata.row_count, 10000);
     assert.equal(parsed.metadata.query_truncated, true);
+    assert.equal(parsed.metadata.truncation_reason, 'row_limit');
   });
 });

@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { GoogleAdsApi } from 'google-ads-api';
-import { installStdioLoggingGuard } from '../server/index.js';
+import { installStdioLoggingGuard, checkNodeVersion } from '../server/index.js';
 
 const serverEntry = resolve(dirname(fileURLToPath(import.meta.url)), '../server/index.js');
 
@@ -41,6 +41,15 @@ describe('Stdio logging guard', () => {
     assert.equal(result.status, 1);
     assert.equal(result.stdout, '');
     assert.match(result.stderr, /Missing required environment variables/);
+  });
+
+  test('checkNodeVersion requires Node >=22.12.0', () => {
+    assert.equal(checkNodeVersion('18.20.4').supported, false);
+    assert.equal(checkNodeVersion('20.19.0').supported, false);
+    assert.equal(checkNodeVersion('22.11.9').supported, false);
+    assert.equal(checkNodeVersion('22.12.0').supported, true);
+    assert.equal(checkNodeVersion('22.14.0').supported, true);
+    assert.equal(checkNodeVersion('24.0.0').supported, true);
   });
 });
 
