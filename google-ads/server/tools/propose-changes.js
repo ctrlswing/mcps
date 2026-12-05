@@ -5,7 +5,7 @@
  * HMAC token (only when validation reports zero errors).
  */
 
-import { withResolvedCustomer } from '../auth.js';
+import { withResolvedCustomer, getCredentials, getCredentialCacheKey } from '../auth.js';
 import { formatError, redactSecrets } from '../utils/response-format.js';
 import { getCustomerId } from '../utils/validation.js';
 import {
@@ -15,6 +15,7 @@ import {
 } from '../utils/operation-transform.js';
 import { createProposalToken } from '../utils/proposal-token.js';
 import { buildOperationDiffs } from '../utils/impact-diff.js';
+import { buildImpactLookups } from '../utils/impact-lookups.js';
 import {
   classifyOperationReversibility,
   summarizeWorstReversibility,
@@ -38,6 +39,46 @@ export const PROPOSE_CHANGES_OUTPUT_SCHEMA = {
     worst_reversibility: {
       type: 'string',
       enum: ['reversible', 'reversible_with_cost', 'irreversible', 'unknown'],
+    },
+    impact_summary: {
+      type: 'object',
+      properties: {
+        trailing_30d_spend: {
+          type: 'object',
+          properties: {
+            status: { type: 'string', enum: ['available', 'partial', 'not_available', 'not_applicable'] },
+            currency: { type: ['string', 'null'] },
+            total_amount: { type: 'number' },
+            total_cost_micros: { type: 'number' },
+            entities: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  entity: { type: 'string' },
+                  resource_name: { type: 'string' },
+                  name: { type: 'string' },
+                  amount: { type: 'number' },
+                  cost_micros: { type: 'number' },
+                },
+                required: ['entity', 'resource_name', 'amount', 'cost_micros'],
+              },
+            },
+            other_entities: {
+              type: 'object',
+              properties: {
+                count: { type: 'integer' },
+                amount: { type: 'number' },
+                cost_micros: { type: 'number' },
+              },
+              required: ['count', 'amount', 'cost_micros'],
+            },
+            reason: { type: 'string' },
+          },
+          required: ['status'],
+        },
+      },
+      required: ['trailing_30d_spend'],
     },
     operations: {
       type: 'array',
@@ -73,8 +114,54 @@ export const PROPOSE_CHANGES_OUTPUT_SCHEMA = {
             },
             required: ['level', 'reason'],
           },
+          shared_impact: {
+            type: 'object',
+            properties: {
+              status: { type: 'string', enum: ['available', 'not_available'] },
+              scope: { type: 'string' },
+              account_level: { type: 'boolean' },
+              affected_campaign_count: { type: 'integer' },
+              campaigns: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    resource_name: { type: 'string' },
+                    id: { type: 'string' },
+                    name: { type: 'string' },
+                    status: { type: 'string' },
+                  },
+                  required: ['resource_name', 'id', 'name', 'status'],
+                },
+              },
+              more_campaigns_count: { type: 'integer' },
+              reason: { type: 'string' },
+            },
+            required: ['status', 'scope'],
+          },
+          trailing_30d_spend: {
+            type: 'object',
+            properties: {
+              status: { type: 'string', enum: ['available', 'not_available', 'not_applicable'] },
+              currency: { type: ['string', 'null'] },
+              amount: { type: 'number' },
+              cost_micros: { type: 'number' },
+              scope: { type: 'string' },
+              reason: { type: 'string' },
+            },
+            required: ['status'],
+          },
         },
-        required: ['index', 'entity', 'operation', 'resource_name', 'diff_status', 'changes', 'reversibility'],
+        required: [
+          'index',
+          'entity',
+          'operation',
+          'resource_name',
+          'diff_status',
+          'changes',
+          'reversibility',
+          'trailing_30d_spend',
+        ],
       },
     },
     warnings: {
@@ -93,6 +180,7 @@ export const PROPOSE_CHANGES_OUTPUT_SCHEMA = {
     'partial_failure',
     'operations_count',
     'worst_reversibility',
+    'impact_summary',
     'operations',
     'warnings',
   ],
@@ -149,11 +237,27 @@ export async function proposeChanges(params = {}, _deps = {}) {
     }
 
     // Build before -> after diffs (best-effort; read failures fall back to 'unknown')
-    const { diffs, warnings: diffWarnings } = await buildOperationDiffs(resolvedCustomer, normalizedOps);
+    const { diffs, beforeRecords, warnings: diffWarnings } = await buildOperationDiffs(resolvedCustomer, normalizedOps);
 
-    // Classify reversibility from fixed table
+    // Phase 5 summary lookups: shared impact + trailing 30-day spend (best-effort; never fails proposal)
+    const creds = getCredentials(_deps.credentials);
+    const credentialKey = _deps.credentialKey || getCredentialCacheKey(creds);
+    const {
+      perOperation: impactPerOp,
+      impactSummary,
+      warnings: lookupWarnings,
+    } = await buildImpactLookups(resolvedCustomer, normalizedOps, {
+      customerId,
+      credentialKey,
+      beforeRecords,
+      maxSharedCampaignsDetail: _deps.maxSharedCampaignsDetail,
+      maxSpendEntitiesDetail: _deps.maxSpendEntitiesDetail,
+    });
+
+    // Classify reversibility from fixed table and attach impact facts
     const operationSummaries = normalizedOps.map((op, index) => {
       const diff = diffs[index];
+      const impact = impactPerOp[index] || {};
       const reversibility = classifyOperationReversibility(op);
       const item = {
         index,
@@ -163,9 +267,13 @@ export async function proposeChanges(params = {}, _deps = {}) {
         diff_status: diff.diff_status,
         changes: diff.changes,
         reversibility,
+        trailing_30d_spend: impact.trailing_30d_spend || { status: 'not_available', reason: 'not available' },
       };
       if (diff.diff_reason) {
         item.diff_reason = diff.diff_reason;
+      }
+      if (impact.shared_impact) {
+        item.shared_impact = impact.shared_impact;
       }
       return item;
     });
@@ -185,13 +293,18 @@ export async function proposeChanges(params = {}, _deps = {}) {
       signingKey: _deps.signingKey,
     });
 
-    const warnings = [...transformWarnings, ...diffWarnings].map(w => redactSecrets(String(w)));
+    const warnings = [...transformWarnings, ...diffWarnings, ...lookupWarnings].map(w => redactSecrets(String(w)));
+
+    const spendSummary = impactSummary.trailing_30d_spend;
+    const spendPhrase = (spendSummary.status === 'available' || spendSummary.status === 'partial')
+      ? `; 30d spend: ${spendSummary.total_amount} ${spendSummary.currency}${spendSummary.status === 'partial' ? ' (partial)' : ''}`
+      : '';
 
     const proposal = {
       status: 'PROPOSED',
       summary:
         `Validated ${normalizedOps.length} operation${normalizedOps.length !== 1 ? 's' : ''} ` +
-        `for customer ${customerId} (no changes applied; worst reversibility: ${worstReversibility}). ` +
+        `for customer ${customerId} (no changes applied; worst reversibility: ${worstReversibility}${spendPhrase}). ` +
         `Pass the exact operations and token to apply_changes before ${expiresAt}.`,
       token,
       expires_at: expiresAt,
@@ -201,6 +314,7 @@ export async function proposeChanges(params = {}, _deps = {}) {
       partial_failure: partialFailure,
       operations_count: normalizedOps.length,
       worst_reversibility: worstReversibility,
+      impact_summary: impactSummary,
       operations: operationSummaries,
       warnings,
     };

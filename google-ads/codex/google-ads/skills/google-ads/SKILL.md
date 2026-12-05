@@ -28,7 +28,7 @@ Use the plugin's `list_accounts`, `describe_resource`, `query`, `propose_changes
 Writes are split into two tools: `propose_changes` (read-only validation + impact summary + single-use token) and `apply_changes` (destructive write). A request to review performance or propose changes does not authorize applying them. Carry forward explicit authorization already given for concrete changes; do not add repeated approval checkpoints.
 
 1. Read the current resources and assemble only the requested operations (max 100 per proposal; `partial_failure` defaults to `false` for all-or-nothing batches).
-2. Call `propose_changes`. Review the returned before → after diffs, reversibility classification, resolved `login_customer_id`, and any impact facts. No token is issued if Google validation reports an error.
+2. Call `propose_changes`. Review the returned before → after diffs, reversibility classification, shared-campaign impact, trailing 30-day spend, and resolved `login_customer_id`. No token is issued if Google validation reports an error.
 3. Call `apply_changes` with the exact same `customer_id`, `operations`, `partial_failure`, and `token` (valid for 15 minutes by default, single-use) only within the user's authorized scope. Resolve any material ambiguity in target, budget, or proposed behavior first.
 4. Tokens are consumed before the write is sent: never retry a timed-out `apply_changes` blindly. Query current state first, then call `propose_changes` again if a write is still needed.
 

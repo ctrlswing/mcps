@@ -22,6 +22,7 @@ import {
   proposeChanges,
   PROPOSE_CHANGES_OUTPUT_SCHEMA,
 } from '../server/tools/propose-changes.js';
+import { clearImpactLookupCache } from '../server/utils/impact-lookups.js';
 import { applyChanges } from '../server/tools/apply-changes.js';
 import { MAX_OPERATIONS_PER_PROPOSAL } from '../server/utils/operation-transform.js';
 import { getTools } from '../server/tools/definitions.js';
@@ -32,12 +33,14 @@ const originalEnv = { ...process.env };
 
 beforeEach(() => {
   clearUsedTokens();
+  clearImpactLookupCache();
   delete process.env.GOOGLE_ADS_MCP_TOKEN_KEY;
   delete process.env.GOOGLE_ADS_MCP_TOKEN_TTL_SECONDS;
 });
 
 afterEach(() => {
   clearUsedTokens();
+  clearImpactLookupCache();
   process.env = { ...originalEnv };
 });
 

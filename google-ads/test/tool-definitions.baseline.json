@@ -1,11 +1,11 @@
 {
   "maxGrowthRatio": 1.1,
-  "totalBytes": 6735,
+  "totalBytes": 8517,
   "tools": {
     "list_accounts": 822,
     "query": 1004,
     "describe_resource": 1115,
-    "propose_changes": 2725,
+    "propose_changes": 4507,
     "apply_changes": 1063
   },
   "snapshot": [
@@ -124,7 +124,7 @@
     },
     {
       "name": "propose_changes",
-      "description": "Validate write operations without applying, compute factual before->after diffs and reversibility, and return a signed single-use token (expires in 15m). Max 100 ops/proposal; partial_failure defaults to false. Formats: standard ({ create/update/remove }) or Opteo ({ entity, operation, resource }). Campaign creates require explicit contains_eu_political_advertising and a bidding strategy. IMAGE asset creates accept absolute image_file_path (JPEG/PNG, max 5MB).",
+      "description": "Validate write operations without applying, compute factual before->after diffs, reversibility, shared-campaign impact, and trailing 30-day spend, and return a signed single-use token (expires in 15m). Max 100 ops/proposal; partial_failure defaults to false. Formats: standard ({ create/update/remove }) or Opteo ({ entity, operation, resource }). Campaign creates require explicit contains_eu_political_advertising and a bidding strategy. IMAGE asset creates accept absolute image_file_path (JPEG/PNG, max 5MB).",
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
@@ -204,6 +204,94 @@
               "unknown"
             ]
           },
+          "impact_summary": {
+            "type": "object",
+            "properties": {
+              "trailing_30d_spend": {
+                "type": "object",
+                "properties": {
+                  "status": {
+                    "type": "string",
+                    "enum": [
+                      "available",
+                      "partial",
+                      "not_available",
+                      "not_applicable"
+                    ]
+                  },
+                  "currency": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "total_amount": {
+                    "type": "number"
+                  },
+                  "total_cost_micros": {
+                    "type": "number"
+                  },
+                  "entities": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "entity": {
+                          "type": "string"
+                        },
+                        "resource_name": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "amount": {
+                          "type": "number"
+                        },
+                        "cost_micros": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "entity",
+                        "resource_name",
+                        "amount",
+                        "cost_micros"
+                      ]
+                    }
+                  },
+                  "other_entities": {
+                    "type": "object",
+                    "properties": {
+                      "count": {
+                        "type": "integer"
+                      },
+                      "amount": {
+                        "type": "number"
+                      },
+                      "cost_micros": {
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "count",
+                      "amount",
+                      "cost_micros"
+                    ]
+                  },
+                  "reason": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "status"
+                ]
+              }
+            },
+            "required": [
+              "trailing_30d_spend"
+            ]
+          },
           "operations": {
             "type": "array",
             "items": {
@@ -280,6 +368,97 @@
                     "level",
                     "reason"
                   ]
+                },
+                "shared_impact": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "available",
+                        "not_available"
+                      ]
+                    },
+                    "scope": {
+                      "type": "string"
+                    },
+                    "account_level": {
+                      "type": "boolean"
+                    },
+                    "affected_campaign_count": {
+                      "type": "integer"
+                    },
+                    "campaigns": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "resource_name": {
+                            "type": "string"
+                          },
+                          "id": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "status": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "resource_name",
+                          "id",
+                          "name",
+                          "status"
+                        ]
+                      }
+                    },
+                    "more_campaigns_count": {
+                      "type": "integer"
+                    },
+                    "reason": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "status",
+                    "scope"
+                  ]
+                },
+                "trailing_30d_spend": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "available",
+                        "not_available",
+                        "not_applicable"
+                      ]
+                    },
+                    "currency": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "amount": {
+                      "type": "number"
+                    },
+                    "cost_micros": {
+                      "type": "number"
+                    },
+                    "scope": {
+                      "type": "string"
+                    },
+                    "reason": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "status"
+                  ]
                 }
               },
               "required": [
@@ -289,7 +468,8 @@
                 "resource_name",
                 "diff_status",
                 "changes",
-                "reversibility"
+                "reversibility",
+                "trailing_30d_spend"
               ]
             }
           },
@@ -311,6 +491,7 @@
           "partial_failure",
           "operations_count",
           "worst_reversibility",
+          "impact_summary",
           "operations",
           "warnings"
         ]

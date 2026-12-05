@@ -119,7 +119,7 @@ export const ALL_TOOLS = [
   },
   {
     name: 'propose_changes',
-    description: `Validate write operations without applying, compute factual before->after diffs and reversibility, and return a signed single-use token (expires in 15m). Max ${MAX_OPERATIONS_PER_PROPOSAL} ops/proposal; partial_failure defaults to false. Formats: standard ({ create/update/remove }) or Opteo ({ entity, operation, resource }). Campaign creates require explicit contains_eu_political_advertising and a bidding strategy. IMAGE asset creates accept absolute image_file_path (JPEG/PNG, max 5MB).`,
+    description: `Validate write operations without applying, compute factual before->after diffs, reversibility, shared-campaign impact, and trailing 30-day spend, and return a signed single-use token (expires in 15m). Max ${MAX_OPERATIONS_PER_PROPOSAL} ops/proposal; partial_failure defaults to false. Formats: standard ({ create/update/remove }) or Opteo ({ entity, operation, resource }). Campaign creates require explicit contains_eu_political_advertising and a bidding strategy. IMAGE asset creates accept absolute image_file_path (JPEG/PNG, max 5MB).`,
     annotations: {
       readOnlyHint: true,
       destructiveHint: false,
