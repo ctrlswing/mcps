@@ -113,26 +113,32 @@ describe('Server tool call error handling, annotations, and instructions', () =>
     assert.equal(result.content[0].text.includes(process.env.GOOGLE_ADS_REFRESH_TOKEN), false);
   });
 
-  test('handleToolCall returns isError tool result for disabled mutate in read-only mode', async () => {
-    const result = await handleToolCall('mutate', { operations: [] }, { readOnly: true });
+  test('handleToolCall returns isError tool result for disabled apply_changes in read-only mode', async () => {
+    const result = await handleToolCall('apply_changes', { operations: [], token: 'v1.0.a.b' }, { readOnly: true });
     assert.equal(result.isError, true);
     const parsed = JSON.parse(result.content[0].text);
     assert.match(parsed.error.message, /read-only mode/i);
   });
 
-  test('tools declare readOnlyHint and destructiveHint annotations', () => {
+  test('tools declare readOnlyHint and destructiveHint annotations (propose read-only, apply destructive)', () => {
     const byName = Object.fromEntries(ALL_TOOLS.map(t => [t.name, t]));
+    assert.equal('mutate' in byName, false);
     assert.equal(byName.list_accounts.annotations.readOnlyHint, true);
     assert.equal(byName.list_accounts.annotations.destructiveHint, false);
     assert.equal(byName.query.annotations.readOnlyHint, true);
     assert.equal(byName.query.annotations.destructiveHint, false);
-    assert.equal(byName.mutate.annotations.readOnlyHint, false);
-    assert.equal(byName.mutate.annotations.destructiveHint, true);
+    assert.equal(byName.describe_resource.annotations.readOnlyHint, true);
+    assert.equal(byName.describe_resource.annotations.destructiveHint, false);
+    assert.equal(byName.propose_changes.annotations.readOnlyHint, true);
+    assert.equal(byName.propose_changes.annotations.destructiveHint, false);
+    assert.ok(byName.propose_changes.outputSchema);
+    assert.equal(byName.apply_changes.annotations.readOnlyHint, false);
+    assert.equal(byName.apply_changes.annotations.destructiveHint, true);
   });
 
   test('createServer provides concise server instructions', () => {
     assert.equal(typeof SERVER_INSTRUCTIONS, 'string');
-    assert.ok(SERVER_INSTRUCTIONS.length > 20 && SERVER_INSTRUCTIONS.length < 600);
+    assert.ok(SERVER_INSTRUCTIONS.length > 20 && SERVER_INSTRUCTIONS.length < 700);
     const server = createServer({ readOnly: true });
     assert.ok(server);
   });

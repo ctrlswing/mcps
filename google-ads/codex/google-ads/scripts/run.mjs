@@ -18,6 +18,8 @@ const ALLOWED = new Set([
   'GOOGLE_ADS_CUSTOMER_ID',
   'GOOGLE_ADS_READ_ONLY',
   'GOOGLE_ADS_MCP_MAX_QUERY_BYTES',
+  'GOOGLE_ADS_MCP_TOKEN_KEY',
+  'GOOGLE_ADS_MCP_TOKEN_TTL_SECONDS',
 ]);
 const defaultConfigPath = join(homedir(), '.config', 'ctrlswing', 'google-ads.json');
 const legacyConfigPath = join(homedir(), '.config', 'channel47', 'google-ads.json');

@@ -107,6 +107,20 @@ test('circular and missing launchers return useful errors without writing protoc
   assert.equal(missing.stdout, '');
 });
 
+test('token signing key and TTL env vars are allowed and never disclosed', t => {
+  const { env } = fixture(t, {
+    env: {
+      ...required,
+      GOOGLE_ADS_MCP_TOKEN_KEY: 'super-secret-hmac-key',
+      GOOGLE_ADS_MCP_TOKEN_TTL_SECONDS: '600',
+    },
+  });
+  const result = run(env);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /required credentials present/);
+  assert.ok(!`${result.stdout}${result.stderr}`.includes('super-secret-hmac-key'));
+});
+
 test('registration preserves an existing personal catalog and is idempotent', t => {
   const { directory } = fixture(t);
   const catalog = join(directory, '.agents/plugins/marketplace.json');

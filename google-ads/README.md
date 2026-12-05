@@ -3,22 +3,24 @@
 [![npm version](https://badge.fury.io/js/@ctrlswing%2Fgoogle-ads-mcp.svg)](https://www.npmjs.com/package/@ctrlswing/google-ads-mcp)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
-MCP server for Google Ads API access via GAQL (Google Ads Query Language). Built by a practitioner managing 25+ ad accounts daily — not a demo.
+MCP server for Google Ads API (v26) access via GAQL (Google Ads Query Language) and two-step propose/apply mutations. Built by a practitioner managing 25+ ad accounts daily — not a demo.
 
 Built by Jackson Dean at [ctrlswing](https://ctrlswing.com) — agent-native workflows and tools for e-commerce search and shopping.
 
+Requires Node.js >= 22.12.
+
 ## What It Does
 
-- **List accounts** accessible under your MCC or individual credentials
-- **Query anything** with raw GAQL — campaigns, ad groups, keywords, search terms, assets, any resource
-- **Mutate entities** — campaigns, ad groups, ads, keywords, budgets, assets with dry-run safety
-- **Resources and prompts** — bundled GAQL reference docs and operation templates
+- **Discover accounts** via `listAccessibleCustomers` and concurrency-limited MCC hierarchy walks, with automatic `login_customer_id` routing reported in every response
+- **Inspect schemas live** with `describe_resource` backed directly by `GoogleAdsFieldService`
+- **Query anything** with raw GAQL — raw Google Ads API values in compact JSON with accurate truncation detection
+- **Propose and apply writes** for any `GoogleAdsService.Mutate` resource — `propose_changes` validates without applying, computes before → after diffs and reversibility, and mints a signed single-use HMAC token; `apply_changes` executes only when the payload, routing, and token match
 
 ## Installation
 
 ### Codex Plugin
 
-The [Google Ads Codex plugin](https://github.com/ctrlswing/mcps/tree/main/google-ads/codex/google-ads) packages this MCP server with account-routing and reporting instructions. It uses the published npm runtime or an existing named connector and keeps credentials outside the package. See the [plugin setup guide](https://github.com/ctrlswing/mcps/blob/main/google-ads/codex/google-ads/README.md) for installation and sharing.
+The [Google Ads Codex plugin](https://github.com/ctrlswing/mcps/tree/main/google-ads/codex/google-ads) packages this MCP server with account-routing, reporting, and propose/apply instructions. It uses the published npm runtime or an existing named connector and keeps credentials outside the package. See the [plugin setup guide](https://github.com/ctrlswing/mcps/blob/main/google-ads/codex/google-ads/README.md) for installation and sharing.
 
 Build a shareable ZIP from this directory with `python3 scripts/package-codex-plugin.py`.
 
@@ -52,8 +54,11 @@ google-ads-mcp
 | Variable | Description |
 |----------|-------------|
 | `GOOGLE_ADS_LOGIN_CUSTOMER_ID` | Preferred MCC Account ID (10 digits; dashes/spaces accepted). Checked first when auto-routing, rather than forced for accounts under other MCCs |
-| `GOOGLE_ADS_DEFAULT_CUSTOMER_ID` | Default account ID for queries |
-| `GOOGLE_ADS_READ_ONLY` | Set to `true` to hide the mutate tool entirely — query and list only |
+| `GOOGLE_ADS_DEFAULT_CUSTOMER_ID` | Default 10-digit account ID for queries and writes (dashes/spaces accepted) |
+| `GOOGLE_ADS_READ_ONLY` | Set to `true` to hide and disable `apply_changes`; `propose_changes` stays available for read-only validation |
+| `GOOGLE_ADS_MCP_TOKEN_KEY` | Optional HMAC signing key for proposal tokens (defaults to a random key generated at startup) |
+| `GOOGLE_ADS_MCP_TOKEN_TTL_SECONDS` | Proposal token expiry in seconds (default: `900` / 15 minutes) |
+| `GOOGLE_ADS_MCP_MAX_QUERY_BYTES` | Maximum UTF-8 byte cap for `query` tool responses (default: `65536` / 64 KB; row-boundary truncation with honest `query_truncated` metadata) |
 | `GOOGLE_ADS_DEVELOPER_TOKEN` | Legacy only (optional post-Sept 2026) |
 
 ### MCP Config Example
@@ -76,130 +81,99 @@ google-ads-mcp
 }
 ```
 
-Remove `GOOGLE_ADS_READ_ONLY` or set to `false` to enable the mutate tool.
+Remove `GOOGLE_ADS_READ_ONLY` or set to `false` to enable `apply_changes`.
 
 ## Tools
 
 ### list_accounts
 
-Discover all accessible Google Ads accounts via `listAccessibleCustomers` and walk reachable MCC hierarchies. Closed and canceled accounts are omitted unless requested.
+Discover all accessible Google Ads accounts via `listAccessibleCustomers` and walk reachable MCC hierarchies with bounded concurrency. A failure on one accessible account does not fail the walk. Closed and canceled accounts are omitted unless requested.
 
 **Parameters:**
 - `login_customer_id` (string, optional): MCC account ID to enumerate specifically instead of discovering all accessible hierarchies
-- `include_manager_accounts` (boolean, optional): Include manager (MCC) accounts in results (default: false)
-- `include_closed_accounts` (boolean, optional): Include `CLOSED` and `CANCELED` accounts in results (default: false)
+- `include_manager_accounts` (boolean, optional): Include manager (MCC) accounts in results (default: `false`)
+- `include_closed_accounts` (boolean, optional): Include `CLOSED` and `CANCELED` accounts in results (default: `false`)
+- `refresh` (boolean, optional): Bypass the 1-hour account discovery cache and re-walk accessible accounts (default: `false`)
 
-**Returns:** Array of account objects with ID, name, `is_manager`, currency, timezone, status, and resolved `login_customer_id` (plus routing metadata in every response).
+**Returns:** Array of account objects with `id`, `name`, `is_manager`, `currency`, `timezone`, `status`, and resolved `login_customer_id` (plus routing metadata).
 
 ### Automatic `login_customer_id` routing
 
-For `query` and write tools, `login_customer_id` is resolved automatically in this order and reported (along with how it was chosen) in every response:
+For `query`, `propose_changes`, and `apply_changes`, `login_customer_id` is resolved automatically in this order and reported (along with how it was chosen) in every response:
 1. Explicit `login_customer_id` parameter (forced).
-2. `GOOGLE_ADS_LOGIN_CUSTOMER_ID` env var (preferred — checked first in a single query; unlike earlier versions, it is no longer forced for accounts outside its hierarchy).
+2. `GOOGLE_ADS_LOGIN_CUSTOMER_ID` env var (preferred — checked first in a single query; unlike 1.2.x, it is no longer forced for accounts outside its hierarchy).
 3. The single top-level accessible MCC hierarchy containing the target customer (nested sub-MCCs inside one hierarchy are not ambiguous; if two separate top-level MCCs reach the account, the server refuses and lists the candidates).
 4. Direct access to the customer.
 
-### query
+### describe_resource
 
-Execute any GAQL SELECT query. Returns clean JSON results.
+Query `GoogleAdsFieldService` directly (with no account routing) to inspect a resource's fields, data types, enum values, selectable/filterable/sortable/repeated flags, and compatible metric and segment names. Results are cached per process. Unfiltered resources with >40 fields default to compact summary mode (`field_names` + counts) so responses stay below client truncation limits; pass `filter` or `detail: "full"` for full field details (served from cache with 0 API calls).
 
 **Parameters:**
-- `customer_id` (string, optional): Account ID (10 digits, no dashes)
-- `login_customer_id` (string, optional): MCC account ID to authenticate through (overrides `GOOGLE_ADS_LOGIN_CUSTOMER_ID`)
-- `query` (string, required): GAQL SELECT query
-- `limit` (integer, optional): Max rows to return (default: 100, max: 10000)
+- `resource` (string, required): Resource name matching `^[a-z][a-z0-9_]*$` (e.g. `"campaign"`, `"ad_group"`, `"ad_group_criterion"`)
+- `filter` (string, optional): Case-insensitive substring filter applied to field, metric, and segment names
+- `detail` (string, optional): `"auto"` (default: summary if unfiltered >40 fields, full otherwise), `"summary"`, or `"full"`
+- `include_metrics` (boolean, optional): Include compatible metric names (default: `true` in full mode, `false` in summary mode)
+- `include_segments` (boolean, optional): Include compatible segment names (default: `true` in full mode, `false` in summary mode)
+
+### query
+
+Execute any GAQL `SELECT` query. Returns Google's raw values as compact JSON (no converted dollar duplicates). Inserts `LIMIT` before any `PARAMETERS` clause, honors inline `LIMIT`, caps at 10,000 rows, and fetches one extra row within that cap for exact truncation detection.
+
+Money fields in micros (divide by `1,000,000` for account currency): `*_micros` fields and `metrics.average_cpc`, `metrics.average_cpm`, `metrics.average_cpv`, `metrics.average_cpe`, `metrics.average_cost`, `metrics.cost_per_conversion`, `metrics.cost_per_all_conversions`. Value fields like `metrics.conversions_value` are already in account currency.
+
+**Parameters:**
+- `customer_id` (string, optional): 10-digit account ID (dashes/spaces accepted)
+- `login_customer_id` (string, optional): Explicit MCC account ID
+- `query` (string, required): GAQL `SELECT` query
+- `limit` (integer, optional): Max rows if query has no `LIMIT` (default: `100`, max: `10000`)
 
 **Example:**
-```javascript
+```json
 {
-  "customer_id": "1234567890",
-  "query": "SELECT campaign.name, campaign.status FROM campaign WHERE campaign.status = 'ENABLED'",
+  "customer_id": "123-456-7890",
+  "query": "SELECT campaign.name, campaign.status, metrics.cost_micros FROM campaign WHERE campaign.status != 'REMOVED' PARAMETERS include_drafts=true",
   "limit": 50
 }
 ```
 
-### mutate
+### propose_changes
 
-Execute write operations using GoogleAdsService.Mutate.
+Read-only validation and impact analysis for `GoogleAdsService.Mutate` batches (max 100 operations per proposal, `partial_failure` defaults to `false`). Validates against Google with `validate_only=true`; issues no token if validation reports any error. On success, returns a structured result (with published `outputSchema`) and compact text JSON containing:
+- **Before → after diffs** for the 12 core entity types (`campaign`, `campaign_budget`, `ad_group`, `ad_group_criterion`, `campaign_criterion`, `ad_group_ad`, `ad`, `bidding_strategy`, `shared_set`, `campaign_shared_set`, `asset_group`, `conversion_action`), with full oneof reads for bidding strategies; other entity types are marked `diff_status: "unknown"` on updates/removes.
+- **Reversibility** from a fixed classification table (`reversible`, `reversible_with_cost` with reason, `irreversible` with reason, or `unknown`).
+- **Routing** (`login_customer_id` and `login_customer_source`).
+- **Signed single-use HMAC token** bound to the normalized operations, `customer_id`, `login_customer_id`, `partial_failure`, and expiry (15 minutes by default).
 
 **Parameters:**
-- `customer_id` (string, optional): Account ID
-- `login_customer_id` (string, optional): MCC account ID to authenticate through (overrides `GOOGLE_ADS_LOGIN_CUSTOMER_ID`)
-- `operations` (array, required): Mutation operations
-- `partial_failure` (boolean, optional): Enable partial failure mode (default: true)
-- `dry_run` (boolean, optional): Validate without executing (default: true for safety)
+- `customer_id` (string, optional): 10-digit customer ID (dashes/spaces accepted)
+- `login_customer_id` (string, optional): Explicit MCC account ID
+- `operations` (array, required): 1–100 operations in standard (`{ create/update/remove }`) or Opteo (`{ entity, operation, resource }`) format
+- `partial_failure` (boolean, optional): Enable partial failure mode (default: `false`)
 
-**Example:**
-```javascript
-{
-  "customer_id": "1234567890",
-  "operations": [
-    {
-      "update": {
-        "resource_name": "customers/1234567890/campaigns/123",
-        "status": "PAUSED"
-      }
-    }
-  ],
-  "dry_run": false
-}
-```
+### apply_changes
+
+Destructive execution of a previously validated proposal. Verifies the HMAC token in constant time against the exact normalized operations, `customer_id`, resolved `login_customer_id`, `partial_failure`, and expiry, then records the token as used **before** sending the write so retries cannot duplicate writes. Returns the changed `resource_name` and `id` for each operation (which can be inspected in Google's change history). Hidden when `GOOGLE_ADS_READ_ONLY=true`.
+
+**Parameters:**
+- `customer_id` (string, optional): 10-digit customer ID (must match proposal)
+- `login_customer_id` (string, optional): Explicit MCC ID (must resolve to the token's `login_customer_id`)
+- `operations` (array, required): Exact operations validated by `propose_changes`
+- `token` (string, required): Single-use token returned by `propose_changes`
+- `partial_failure` (boolean, optional): Must match the setting used in `propose_changes` (default: `false`)
 
 #### Working with Responsive Search Ads (RSAs)
-
-RSAs have two different resource types with different mutability:
 
 | Resource | Entity | Use Case |
 |----------|--------|----------|
 | `customers/{id}/ads/{ad_id}` | `ad` | Update ad **content** (headlines, descriptions, URLs) |
 | `customers/{id}/adGroupAds/{ad_group_id}~{ad_id}` | `ad_group_ad` | Change ad **status** (pause, enable, remove) |
 
-**Update RSA headlines/descriptions** (use `entity: 'ad'`):
-```javascript
-{
-  "operations": [{
-    "entity": "ad",
-    "operation": "update",
-    "resource": {
-      "resource_name": "customers/1234567890/ads/9876543210",
-      "responsive_search_ad": {
-        "headlines": [
-          {"text": "New Headline 1"},
-          {"text": "New Headline 2"},
-          {"text": "New Headline 3"}
-        ],
-        "descriptions": [
-          {"text": "New Description 1"},
-          {"text": "New Description 2"}
-        ]
-      },
-      "final_urls": ["https://example.com"]
-    }
-  }],
-  "dry_run": false
-}
-```
-
-**Change RSA status** (use `entity: 'ad_group_ad'`):
-```javascript
-{
-  "operations": [{
-    "entity": "ad_group_ad",
-    "operation": "update",
-    "resource": {
-      "resource_name": "customers/1234567890/adGroupAds/111222333~9876543210",
-      "status": "PAUSED"
-    }
-  }],
-  "dry_run": false
-}
-```
-
 #### Creating Image Assets with File Paths
 
-When creating image assets, you can provide a local file path instead of base64 data:
+For `IMAGE` asset creates, pass an absolute `image_file_path` (JPEG/PNG, max 5MB) and the server reads, validates, and base64-encodes it automatically:
 
-```javascript
+```json
 {
   "operations": [{
     "entity": "asset",
@@ -212,75 +186,34 @@ When creating image assets, you can provide a local file path instead of base64 
 }
 ```
 
-The server will automatically read the file and convert it to the required base64 format.
-
 #### Creating Campaigns
 
-Campaign creation requires specific fields since Google Ads API v19.2 (September 2025):
+Campaign creation requires explicit values for both bidding strategy and EU political advertising declaration (the server refuses campaign creates that omit `contains_eu_political_advertising`):
 
 | Field | Required | Description |
 |-------|----------|-------------|
 | `name` | Yes | Campaign name |
-| `advertising_channel_type` | Yes | Campaign type (SEARCH, DISPLAY, etc.) |
-| `campaign_budget` | Yes | Reference to budget resource |
-| `bidding strategy` | Yes | One of: `manual_cpc`, `maximize_conversions`, `target_cpa`, etc. |
-| `contains_eu_political_advertising` | Auto | Auto-defaults to `DOES_NOT_CONTAIN_EU_POLITICAL_ADVERTISING` |
+| `advertising_channel_type` | Yes | Campaign type (`SEARCH`, `SHOPPING`, `PERFORMANCE_MAX`, etc.) |
+| `campaign_budget` | Yes | Reference to budget resource (supports temp IDs like `/-1`) |
+| `bidding strategy` | Yes | One of: `manual_cpc`, `maximize_conversions`, `maximize_conversion_value`, `target_cpa`, `target_roas`, `target_spend`, `target_impression_share`, `bidding_strategy`, etc. |
+| `contains_eu_political_advertising` | Yes | Explicitly `CONTAINS_EU_POLITICAL_ADVERTISING` or `DOES_NOT_CONTAIN_EU_POLITICAL_ADVERTISING` |
 
-**Complete campaign creation example:**
-```javascript
-{
-  "operations": [
-    // 1. Create budget first (with temp ID for atomic creation)
-    {
-      "entity": "campaign_budget",
-      "operation": "create",
-      "resource": {
-        "resource_name": "customers/1234567890/campaignBudgets/-1",
-        "name": "My Budget",
-        "amount_micros": 10000000,
-        "delivery_method": "STANDARD"
-      }
-    },
-    // 2. Create campaign referencing the budget
-    {
-      "entity": "campaign",
-      "operation": "create",
-      "resource": {
-        "name": "My Search Campaign",
-        "advertising_channel_type": "SEARCH",
-        "status": "PAUSED",
-        "campaign_budget": "customers/1234567890/campaignBudgets/-1",
-        "manual_cpc": { "enhanced_cpc_enabled": false },
-        "network_settings": {
-          "target_google_search": true,
-          "target_search_network": true
-        }
-      }
-    }
-  ],
-  "dry_run": false
-}
-```
+Temporary negative resource IDs (`/-1`, `/-2`, `~-1`) are preserved on `create` operations across all entities for atomic multi-resource creation (budgets + campaigns, campaigns + PMax asset groups + assets, shared sets + criteria + links).
 
-**Supported bidding strategies:**
-- `manual_cpc` - Manual cost-per-click
-- `maximize_conversions` - Maximize conversions
-- `maximize_conversion_value` - Maximize conversion value (with optional `target_roas`)
-- `target_cpa` - Target cost-per-acquisition
-- `target_spend` - Maximize clicks (target spend)
-- `target_impression_share` - Target impression share
-- `bidding_strategy` - Reference to portfolio bidding strategy
+## Resources
+
+- `metrics://definitions` — Factual Google Ads metrics definitions, units, and formulas. (Use `describe_resource` for live GAQL schema inspection.)
 
 ## Development
 
 ```bash
 git clone https://github.com/ctrlswing/mcps.git
 cd mcps
-npm install    # workspaces — installs all servers
-npm test       # runs all server tests
+npm install              # workspaces — installs all servers
+npm test -w google-ads   # run Google Ads MCP tests
 ```
 
-3 core tools. Dry-run by default. OAuth 2.0 with environment-based credentials.
+5 tools (`list_accounts`, `describe_resource`, `query`, `propose_changes`, `apply_changes`). OAuth 2.0 with environment-based credentials.
 
 ## Links
 

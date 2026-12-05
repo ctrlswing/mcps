@@ -17,7 +17,7 @@ import {
 } from '../server/utils/account-resolver.js';
 import { listAccounts } from '../server/tools/list-accounts.js';
 import { runGaqlQuery } from '../server/tools/gaql-query.js';
-import { mutate } from '../server/tools/mutate.js';
+import { proposeChanges } from '../server/tools/propose-changes.js';
 
 const originalEnv = { ...process.env };
 
@@ -448,7 +448,7 @@ describe('list_accounts rebuilt on listAccessibleCustomers', () => {
   });
 });
 
-describe('Routing metadata in query and mutate responses', () => {
+describe('Routing metadata in query and propose_changes responses', () => {
   test('query includes resolved login_customer_id and source in metadata', async () => {
     const res = await runGaqlQuery(
       { customer_id: '5555555555', query: 'SELECT campaign.id FROM campaign' },
@@ -473,11 +473,10 @@ describe('Routing metadata in query and mutate responses', () => {
     assert.equal(body.metadata.login_customer_source, 'hierarchy');
   });
 
-  test('mutate includes resolved login_customer_id and source in metadata', async () => {
-    const res = await mutate(
+  test('propose_changes includes resolved login_customer_id and source', async () => {
+    const res = await proposeChanges(
       {
         customer_id: '5555555555',
-        dry_run: true,
         operations: [
           { entity: 'campaign', operation: 'update', resource: { resource_name: 'customers/5555555555/campaigns/1', status: 'PAUSED' } },
         ],
@@ -485,18 +484,25 @@ describe('Routing metadata in query and mutate responses', () => {
       {
         listAccessibleCustomers: async () => ({ resource_names: ['customers/1111111111'] }),
         createCustomerClient: () => ({
-          query: async () => [
-            { customer_client: { id: '1111111111', descriptive_name: 'MCC', manager: true, status: 'ENABLED', level: 0 } },
-            { customer_client: { id: '5555555555', descriptive_name: 'Client', manager: false, status: 'ENABLED', level: 1 } },
-          ],
+          query: async (q) => {
+            if (q.includes('FROM customer_client')) {
+              return [
+                { customer_client: { id: '1111111111', descriptive_name: 'MCC', manager: true, status: 'ENABLED', level: 0 } },
+                { customer_client: { id: '5555555555', descriptive_name: 'Client', manager: false, status: 'ENABLED', level: 1 } },
+              ];
+            }
+            return [{ campaign: { resource_name: 'customers/5555555555/campaigns/1', status: 'ENABLED' } }];
+          },
           mutateResources: async () => ({ mutate_operation_responses: [], partial_failure_error: null }),
         }),
       }
     );
 
     const body = JSON.parse(res.content[0].text);
-    assert.equal(body.metadata.login_customer_id, '1111111111');
-    assert.equal(body.metadata.login_customer_source, 'hierarchy');
+    assert.equal(body.login_customer_id, '1111111111');
+    assert.equal(body.login_customer_source, 'hierarchy');
+    assert.equal(res.structuredContent.login_customer_id, '1111111111');
+    assert.equal(res.structuredContent.login_customer_source, 'hierarchy');
   });
 });
 

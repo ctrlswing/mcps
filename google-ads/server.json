@@ -2,7 +2,7 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.ctrlswing/google-ads-mcp",
   "title": "Google Ads MCP (ctrlswing)",
-  "description": "Google Ads MCP server with GAQL querying, multi-MCC routing, and dry-run safe mutations.",
+  "description": "Google Ads MCP server with GAQL queries, field discovery, MCC routing, and propose/apply writes.",
   "version": "1.2.1",
   "repository": {
     "source": "github",
@@ -48,18 +48,41 @@
         },
         {
           "name": "GOOGLE_ADS_DEFAULT_CUSTOMER_ID",
-          "description": "Default Google Ads customer account ID for queries (10 digits, no dashes).",
+          "description": "Default Google Ads customer account ID for queries (10 digits; dashes/spaces allowed).",
           "isRequired": false,
           "isSecret": false,
           "format": "string"
         },
         {
           "name": "GOOGLE_ADS_READ_ONLY",
-          "description": "Set to 'true' to hide and disable the mutate tool entirely.",
+          "description": "Set to 'true' to hide and disable apply_changes while keeping propose_changes available.",
           "isRequired": false,
           "isSecret": false,
           "format": "string",
           "default": "false"
+        },
+        {
+          "name": "GOOGLE_ADS_MCP_TOKEN_KEY",
+          "description": "Optional HMAC signing key for propose_changes/apply_changes tokens (random per startup if unset).",
+          "isRequired": false,
+          "isSecret": true,
+          "format": "string"
+        },
+        {
+          "name": "GOOGLE_ADS_MCP_TOKEN_TTL_SECONDS",
+          "description": "Optional expiry for proposal tokens in seconds (default 900 / 15 minutes).",
+          "isRequired": false,
+          "isSecret": false,
+          "format": "string",
+          "default": "900"
+        },
+        {
+          "name": "GOOGLE_ADS_MCP_MAX_QUERY_BYTES",
+          "description": "Optional max UTF-8 byte cap for query tool responses (default 65536 / 64 KB).",
+          "isRequired": false,
+          "isSecret": false,
+          "format": "string",
+          "default": "65536"
         },
         {
           "name": "GOOGLE_ADS_DEVELOPER_TOKEN",

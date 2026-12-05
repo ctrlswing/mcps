@@ -1,11 +1,10 @@
 # Google Ads for Codex
 
 A Codex plugin for [ctrlswing's Google Ads MCP server](https://github.com/ctrlswing/mcps/tree/main/google-ads).
-It provides account discovery, GAQL queries, and mutations that default to a dry
-run, plus a skill for account routing, reporting, and requested changes.
+It provides account discovery, live field metadata (`describe_resource`), GAQL queries, and two-step propose/apply mutations, plus a skill for account routing, reporting, and requested changes.
 
 The default runtime is pinned to `@ctrlswing/google-ads-mcp@1.2.1`. The plugin
-runs locally and needs Node.js 18+ and npm on Codex's PATH. The first launch
+runs locally and needs Node.js 22.12+ and npm on Codex's PATH. The first launch
 downloads the package through npm. Each person supplies their own credentials.
 There is no hosted service or browser-based sign-in bundled with this plugin.
 
@@ -76,10 +75,12 @@ Optional string values in `env`:
 | --- | --- |
 | `GOOGLE_ADS_LOGIN_CUSTOMER_ID` | Preferred MCC account ID (checked first during auto-routing rather than forced for accounts in other MCCs); 10 digits |
 | `GOOGLE_ADS_DEFAULT_CUSTOMER_ID` | Default query account; the skill still passes the target explicitly |
-| `GOOGLE_ADS_READ_ONLY` | `"true"` hides and disables mutations; `"false"` preserves the server's write capability |
+| `GOOGLE_ADS_READ_ONLY` | `"true"` hides and disables `apply_changes` while keeping `propose_changes` available; `"false"` enables writes |
+| `GOOGLE_ADS_MCP_TOKEN_KEY` | Optional HMAC signing key for `propose_changes`/`apply_changes` tokens (defaults to a random per-startup key) |
+| `GOOGLE_ADS_MCP_TOKEN_TTL_SECONDS` | Optional token expiry in seconds (default `"900"` / 15 minutes) |
+| `GOOGLE_ADS_MCP_MAX_QUERY_BYTES` | Optional max response size in bytes for `query` (default `"65536"` / 64 KB) |
 
-An omitted read-only flag preserves the server default: writes are available,
-but mutation calls default to validation without execution. API access is still
+An omitted read-only flag preserves the server default: writes require `propose_changes` followed by `apply_changes` with the signed single-use token. API access is still
 limited by the permissions of the Google identity you connect.
 
 For terminal-based environments, the server's `GOOGLE_ADS_*` variables can be

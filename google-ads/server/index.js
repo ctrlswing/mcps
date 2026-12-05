@@ -6,8 +6,6 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import {
   CallToolRequestSchema,
   ListToolsRequestSchema,
-  ListPromptsRequestSchema,
-  GetPromptRequestSchema,
   ListResourcesRequestSchema,
   ReadResourceRequestSchema,
 } from '@modelcontextprotocol/sdk/types.js';
@@ -20,14 +18,12 @@ import { getTools, SERVER_INSTRUCTIONS } from './tools/definitions.js';
 import { listAccounts } from './tools/list-accounts.js';
 import { runGaqlQuery } from './tools/gaql-query.js';
 import { describeResource } from './tools/describe-resource.js';
-import { mutate } from './tools/mutate.js';
+import { proposeChanges } from './tools/propose-changes.js';
+import { applyChanges } from './tools/apply-changes.js';
 import { formatError, redactSecrets } from './utils/response-format.js';
 
 // Import resources
 import { getResourcesList, readResource } from './resources/index.js';
-
-// Import prompts
-import { getPromptsList, renderPrompt } from './prompts/templates.js';
 
 // Server metadata
 const { version: SERVER_VERSION } = JSON.parse(
@@ -80,7 +76,8 @@ export async function handleToolCall(name, params = {}, options = {}) {
     list_accounts: handlers.list_accounts || listAccounts,
     query: handlers.query || runGaqlQuery,
     describe_resource: handlers.describe_resource || describeResource,
-    mutate: handlers.mutate || mutate,
+    propose_changes: handlers.propose_changes || proposeChanges,
+    apply_changes: handlers.apply_changes || applyChanges,
   };
 
   try {
@@ -94,11 +91,14 @@ export async function handleToolCall(name, params = {}, options = {}) {
       case 'describe_resource':
         return await dispatch.describe_resource(params);
 
-      case 'mutate':
+      case 'propose_changes':
+        return await dispatch.propose_changes(params);
+
+      case 'apply_changes':
         if (readOnly) {
-          return formatError(new Error('Mutate is disabled in read-only mode (GOOGLE_ADS_READ_ONLY=true)'));
+          return formatError(new Error('apply_changes is disabled in read-only mode (GOOGLE_ADS_READ_ONLY=true)'));
         }
-        return await dispatch.mutate(params);
+        return await dispatch.apply_changes(params);
 
       default:
         return formatError(new Error(`Unknown tool: ${name}`));
@@ -123,7 +123,6 @@ export function createServer({ readOnly = process.env.GOOGLE_ADS_READ_ONLY === '
     {
       capabilities: {
         tools: {},
-        prompts: {},
         resources: {},
       },
       instructions: SERVER_INSTRUCTIONS,
@@ -141,23 +140,6 @@ export function createServer({ readOnly = process.env.GOOGLE_ADS_READ_ONLY === '
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
     const { name, arguments: params } = request.params;
     return handleToolCall(name, params, { readOnly, handlers });
-  });
-
-  // Register list_prompts handler
-  server.setRequestHandler(ListPromptsRequestSchema, async () => {
-    return { prompts: getPromptsList() };
-  });
-
-  // Register get_prompt handler
-  server.setRequestHandler(GetPromptRequestSchema, async (request) => {
-    const { name, arguments: args } = request.params;
-
-    try {
-      return renderPrompt(name, args || {});
-    } catch (error) {
-      console.error(`Prompt error (${name}):`, redactSecrets(error?.message || String(error)));
-      throw error;
-    }
   });
 
   // Register list_resources handler
@@ -210,7 +192,7 @@ async function main() {
 
   const readOnly = process.env.GOOGLE_ADS_READ_ONLY === 'true';
   if (readOnly) {
-    console.error('Read-only mode enabled — mutate tool disabled');
+    console.error('Read-only mode enabled — apply_changes tool disabled (propose_changes remains available)');
   }
 
   const server = createServer({ readOnly });
