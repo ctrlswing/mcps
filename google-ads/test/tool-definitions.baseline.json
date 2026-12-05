@@ -1,25 +1,37 @@
 {
   "maxGrowthRatio": 1.1,
-  "totalBytes": 3311,
+  "totalBytes": 4088,
   "tools": {
-    "list_accounts": 558,
-    "query": 730,
-    "mutate": 2019
+    "list_accounts": 693,
+    "query": 1004,
+    "describe_resource": 974,
+    "mutate": 1412
   },
   "snapshot": [
     {
       "name": "list_accounts",
-      "description": "List all accessible Google Ads accounts under the authenticated user or MCC. Use this first to find account IDs before running other tools.",
+      "description": "Discover accessible Google Ads accounts across all reachable MCCs and direct accounts. Omits closed/canceled accounts unless requested.",
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true
+      },
       "inputSchema": {
         "type": "object",
         "properties": {
           "login_customer_id": {
             "type": "string",
-            "description": "MCC account ID to authenticate through (overrides GOOGLE_ADS_LOGIN_CUSTOMER_ID env var). Use when accessing accounts under a different MCC than the default."
+            "description": "Optional MCC ID to enumerate specifically instead of discovering all accessible accounts."
           },
           "include_manager_accounts": {
             "type": "boolean",
-            "description": "Include manager (MCC) accounts in results",
+            "description": "Include manager (MCC) accounts",
+            "default": false
+          },
+          "include_closed_accounts": {
+            "type": "boolean",
+            "description": "Include CLOSED and CANCELED accounts",
             "default": false
           }
         }
@@ -27,25 +39,31 @@
     },
     {
       "name": "query",
-      "description": "Execute any GAQL SELECT query. Returns clean JSON results. Mutations are blocked - use mutate tool for write operations.",
+      "description": "Execute a GAQL SELECT query and return raw Google Ads API values as compact JSON. Fields in micros (divide by 1,000,000): *_micros fields and metrics.average_cpc, average_cpm, average_cpv, average_cpe, average_cost, cost_per_conversion, cost_per_all_conversions. Value fields like conversions_value are already in account currency.",
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true
+      },
       "inputSchema": {
         "type": "object",
         "properties": {
           "customer_id": {
             "type": "string",
-            "description": "Google Ads account ID (optional, uses default if not specified)"
+            "description": "10-digit account ID (dashes/spaces allowed; optional if default env var is set)"
           },
           "login_customer_id": {
             "type": "string",
-            "description": "MCC account ID to authenticate through (overrides GOOGLE_ADS_LOGIN_CUSTOMER_ID env var). Use when accessing accounts under a different MCC than the default."
+            "description": "Explicit MCC ID (optional; auto-resolved if omitted, preferring GOOGLE_ADS_LOGIN_CUSTOMER_ID)."
           },
           "query": {
             "type": "string",
-            "description": "Full GAQL query string (SELECT only)"
+            "description": "GAQL SELECT query string"
           },
           "limit": {
             "type": "integer",
-            "description": "Maximum rows to return (default: 100, max: 10000)",
+            "description": "Max rows to return if query has no LIMIT (default: 100, max: 10000)",
             "default": 100
           }
         },
@@ -55,22 +73,63 @@
       }
     },
     {
+      "name": "describe_resource",
+      "description": "Inspect a Google Ads resource schema from GoogleAdsFieldService (no account routing). Returns field types, enum values, selectable/filterable/sortable/repeated flags, and compatible metric/segment names. Use filter to keep output small.",
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "resource": {
+            "type": "string",
+            "description": "Google Ads resource name matching ^[a-z][a-z0-9_]*$ (e.g. \"campaign\", \"ad_group\", \"ad_group_criterion\")"
+          },
+          "filter": {
+            "type": "string",
+            "description": "Optional case-insensitive substring filter applied to field, metric, and segment names"
+          },
+          "include_metrics": {
+            "type": "boolean",
+            "description": "Include compatible metric names (default: true)",
+            "default": true
+          },
+          "include_segments": {
+            "type": "boolean",
+            "description": "Include compatible segment names (default: true)",
+            "default": true
+          }
+        },
+        "required": [
+          "resource"
+        ]
+      }
+    },
+    {
       "name": "mutate",
-      "description": "Execute write operations using GoogleAdsService.Mutate. Default dry_run=true for safety.\n\nSupports two operation formats:\n\n1. Standard Google Ads format (auto-transformed):\n   { \"update\": { \"resource_name\": \"customers/123/campaigns/456\", \"status\": \"PAUSED\" } }\n   { \"create\": { \"ad_group\": \"customers/123/adGroups/456\", \"keyword\": {...} } }\n   { \"remove\": \"customers/123/labels/789\" }\n\n2. Opteo library format:\n   { \"entity\": \"campaign\", \"operation\": \"update\", \"resource\": { \"resource_name\": \"...\", \"status\": \"PAUSED\" } }\n\nEntity types are auto-inferred from resource_name patterns for updates/removes.\n\nAsset Uploads:\nFor IMAGE assets, use 'image_file_path' with an absolute file path:\n   { \"entity\": \"asset\", \"operation\": \"create\", \"resource\": { \"name\": \"My Image\", \"type\": \"IMAGE\", \"image_file_path\": \"/path/to/image.jpg\" } }\n\n- Tool automatically reads, validates, and base64-encodes the file\n- Supported formats: JPEG (.jpg, .jpeg), PNG (.png with valid headers)\n- Maximum file size: 5MB\n- Paths must be absolute (e.g., /Users/name/image.jpg or C:\\Users\\name\\image.jpg)",
+      "description": "Execute write operations via GoogleAdsService.Mutate (dry_run=true by default).\n\nFormats:\n1. Standard: { \"update\": { \"resource_name\": \"customers/123/campaigns/456\", \"status\": \"PAUSED\" } }, { \"create\": {...} }, { \"remove\": \"customers/123/labels/789\" }\n2. Opteo: { \"entity\": \"campaign\", \"operation\": \"update\", \"resource\": {...} }\n\nCampaign creates require explicit contains_eu_political_advertising and a bidding strategy.\nFor IMAGE assets, pass absolute 'image_file_path' (JPEG/PNG, max 5MB) to auto-encode base64.",
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "openWorldHint": true
+      },
       "inputSchema": {
         "type": "object",
         "properties": {
           "customer_id": {
             "type": "string",
-            "description": "Google Ads customer ID (optional, uses default if not specified)"
+            "description": "10-digit customer ID (dashes/spaces allowed; optional if default env var is set)"
           },
           "login_customer_id": {
             "type": "string",
-            "description": "MCC account ID to authenticate through (overrides GOOGLE_ADS_LOGIN_CUSTOMER_ID env var). Use when accessing accounts under a different MCC than the default."
+            "description": "Explicit MCC ID (optional; auto-resolved if omitted, preferring GOOGLE_ADS_LOGIN_CUSTOMER_ID)."
           },
           "operations": {
             "type": "array",
-            "description": "Array of mutation operations. Supports standard format ({ create/update/remove: ... }) or Opteo format ({ entity, operation, resource }).",
+            "description": "Mutation operations in standard ({ create/update/remove }) or Opteo ({ entity, operation, resource }) format.",
             "items": {
               "type": "object"
             }

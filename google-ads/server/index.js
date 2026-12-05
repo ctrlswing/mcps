@@ -19,6 +19,7 @@ import { validateEnvironment } from './auth.js';
 import { getTools, SERVER_INSTRUCTIONS } from './tools/definitions.js';
 import { listAccounts } from './tools/list-accounts.js';
 import { runGaqlQuery } from './tools/gaql-query.js';
+import { describeResource } from './tools/describe-resource.js';
 import { mutate } from './tools/mutate.js';
 import { formatError, redactSecrets } from './utils/response-format.js';
 
@@ -59,6 +60,7 @@ export async function handleToolCall(name, params = {}, options = {}) {
   const dispatch = {
     list_accounts: handlers.list_accounts || listAccounts,
     query: handlers.query || runGaqlQuery,
+    describe_resource: handlers.describe_resource || describeResource,
     mutate: handlers.mutate || mutate,
   };
 
@@ -69,6 +71,9 @@ export async function handleToolCall(name, params = {}, options = {}) {
 
       case 'query':
         return await dispatch.query(params);
+
+      case 'describe_resource':
+        return await dispatch.describe_resource(params);
 
       case 'mutate':
         if (readOnly) {

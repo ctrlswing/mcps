@@ -4,6 +4,7 @@
 
 export const SERVER_INSTRUCTIONS =
   'Google Ads MCP server. Call list_accounts first to discover 10-digit customer IDs (dashes/spaces accepted). ' +
+  'Use describe_resource to inspect field types, enums, and compatible metrics/segments before building queries or writes. ' +
   'Use query for GAQL SELECT reports; responses keep raw Google Ads API values (fields ending in _micros plus average_cpc, average_cpm, average_cpv, average_cpe, average_cost, cost_per_conversion, and cost_per_all_conversions are in micros — divide by 1,000,000; conversions_value is in account currency). ' +
   'Validate writes with dry_run=true before applying mutations.';
 
@@ -68,6 +69,40 @@ export const ALL_TOOLS = [
         }
       },
       required: ['query']
+    }
+  },
+  {
+    name: 'describe_resource',
+    description: 'Inspect a Google Ads resource schema from GoogleAdsFieldService (no account routing). Returns field types, enum values, selectable/filterable/sortable/repeated flags, and compatible metric/segment names. Use filter to keep output small.',
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true,
+    },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        resource: {
+          type: 'string',
+          description: 'Google Ads resource name matching ^[a-z][a-z0-9_]*$ (e.g. "campaign", "ad_group", "ad_group_criterion")'
+        },
+        filter: {
+          type: 'string',
+          description: 'Optional case-insensitive substring filter applied to field, metric, and segment names'
+        },
+        include_metrics: {
+          type: 'boolean',
+          description: 'Include compatible metric names (default: true)',
+          default: true
+        },
+        include_segments: {
+          type: 'boolean',
+          description: 'Include compatible segment names (default: true)',
+          default: true
+        }
+      },
+      required: ['resource']
     }
   },
   {
