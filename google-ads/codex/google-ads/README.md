@@ -74,7 +74,7 @@ Optional string values in `env`:
 
 | Variable | Purpose |
 | --- | --- |
-| `GOOGLE_ADS_LOGIN_CUSTOMER_ID` | MCC used for authentication and account discovery; digits without dashes |
+| `GOOGLE_ADS_LOGIN_CUSTOMER_ID` | Preferred MCC account ID (checked first during auto-routing rather than forced for accounts in other MCCs); 10 digits |
 | `GOOGLE_ADS_DEFAULT_CUSTOMER_ID` | Default query account; the skill still passes the target explicitly |
 | `GOOGLE_ADS_READ_ONLY` | `"true"` hides and disables mutations; `"false"` preserves the server's write capability |
 

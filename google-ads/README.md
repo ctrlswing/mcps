@@ -51,7 +51,7 @@ google-ads-mcp
 
 | Variable | Description |
 |----------|-------------|
-| `GOOGLE_ADS_LOGIN_CUSTOMER_ID` | MCC Account ID (10 digits, no dashes) |
+| `GOOGLE_ADS_LOGIN_CUSTOMER_ID` | Preferred MCC Account ID (10 digits; dashes/spaces accepted). Checked first when auto-routing, rather than forced for accounts under other MCCs |
 | `GOOGLE_ADS_DEFAULT_CUSTOMER_ID` | Default account ID for queries |
 | `GOOGLE_ADS_READ_ONLY` | Set to `true` to hide the mutate tool entirely — query and list only |
 | `GOOGLE_ADS_DEVELOPER_TOKEN` | Legacy only (optional post-Sept 2026) |
@@ -82,13 +82,22 @@ Remove `GOOGLE_ADS_READ_ONLY` or set to `false` to enable the mutate tool.
 
 ### list_accounts
 
-List all accessible Google Ads accounts.
+Discover all accessible Google Ads accounts via `listAccessibleCustomers` and walk reachable MCC hierarchies. Closed and canceled accounts are omitted unless requested.
 
 **Parameters:**
-- `login_customer_id` (string, optional): MCC account ID to authenticate through (overrides `GOOGLE_ADS_LOGIN_CUSTOMER_ID`)
+- `login_customer_id` (string, optional): MCC account ID to enumerate specifically instead of discovering all accessible hierarchies
 - `include_manager_accounts` (boolean, optional): Include manager (MCC) accounts in results (default: false)
+- `include_closed_accounts` (boolean, optional): Include `CLOSED` and `CANCELED` accounts in results (default: false)
 
-**Returns:** Array of account objects with ID, name, currency, and status.
+**Returns:** Array of account objects with ID, name, `is_manager`, currency, timezone, status, and resolved `login_customer_id` (plus routing metadata in every response).
+
+### Automatic `login_customer_id` routing
+
+For `query` and write tools, `login_customer_id` is resolved automatically in this order and reported (along with how it was chosen) in every response:
+1. Explicit `login_customer_id` parameter (forced).
+2. `GOOGLE_ADS_LOGIN_CUSTOMER_ID` env var (preferred — checked first in a single query; unlike earlier versions, it is no longer forced for accounts outside its hierarchy).
+3. The single top-level accessible MCC hierarchy containing the target customer (nested sub-MCCs inside one hierarchy are not ambiguous; if two separate top-level MCCs reach the account, the server refuses and lists the candidates).
+4. Direct access to the customer.
 
 ### query
 

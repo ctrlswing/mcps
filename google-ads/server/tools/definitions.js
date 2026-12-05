@@ -10,7 +10,7 @@ export const SERVER_INSTRUCTIONS =
 export const ALL_TOOLS = [
   {
     name: 'list_accounts',
-    description: 'List accessible Google Ads accounts under the authenticated user or MCC. Call this first to find 10-digit customer IDs.',
+    description: 'Discover accessible Google Ads accounts across all reachable MCCs and direct accounts. Omits closed/canceled accounts unless requested.',
     annotations: {
       readOnlyHint: true,
       destructiveHint: false,
@@ -22,11 +22,16 @@ export const ALL_TOOLS = [
       properties: {
         login_customer_id: {
           type: 'string',
-          description: 'MCC account ID to authenticate through (overrides GOOGLE_ADS_LOGIN_CUSTOMER_ID).'
+          description: 'Optional MCC ID to enumerate specifically instead of discovering all accessible accounts.'
         },
         include_manager_accounts: {
           type: 'boolean',
-          description: 'Include manager (MCC) accounts in results',
+          description: 'Include manager (MCC) accounts',
+          default: false
+        },
+        include_closed_accounts: {
+          type: 'boolean',
+          description: 'Include CLOSED and CANCELED accounts',
           default: false
         }
       }
@@ -46,11 +51,11 @@ export const ALL_TOOLS = [
       properties: {
         customer_id: {
           type: 'string',
-          description: 'Google Ads 10-digit account ID (dashes/spaces allowed; optional if default env var is set)'
+          description: '10-digit account ID (dashes/spaces allowed; optional if default env var is set)'
         },
         login_customer_id: {
           type: 'string',
-          description: 'MCC account ID to authenticate through (overrides GOOGLE_ADS_LOGIN_CUSTOMER_ID).'
+          description: 'Explicit MCC ID (optional; auto-resolved if omitted, preferring GOOGLE_ADS_LOGIN_CUSTOMER_ID).'
         },
         query: {
           type: 'string',
@@ -85,11 +90,11 @@ For IMAGE assets, pass absolute 'image_file_path' (JPEG/PNG, max 5MB) to auto-en
       properties: {
         customer_id: {
           type: 'string',
-          description: 'Google Ads 10-digit customer ID (dashes/spaces allowed; optional if default env var is set)'
+          description: '10-digit customer ID (dashes/spaces allowed; optional if default env var is set)'
         },
         login_customer_id: {
           type: 'string',
-          description: 'MCC account ID to authenticate through (overrides GOOGLE_ADS_LOGIN_CUSTOMER_ID).'
+          description: 'Explicit MCC ID (optional; auto-resolved if omitted, preferring GOOGLE_ADS_LOGIN_CUSTOMER_ID).'
         },
         operations: {
           type: 'array',

@@ -1,5 +1,13 @@
+import { createHash } from 'node:crypto';
 import { GoogleAdsApi } from 'google-ads-api';
 import { normalizeCustomerId } from './utils/validation.js';
+import {
+  resolveLoginCustomerId,
+  discoverAccessibleHierarchies,
+  listAccountsUnderMcc,
+  isPermissionError,
+  clearAccountResolverCache,
+} from './utils/account-resolver.js';
 
 // Required environment variables for OAuth 2.0 authentication.
 // Note: Google sunset Google Ads API developer tokens on September 9, 2026;
@@ -23,61 +31,315 @@ export function validateEnvironment() {
   };
 }
 
-let cachedClient = null;
+/**
+ * Resolve active credentials from explicit overrides or environment variables.
+ * Keeping credentials as an explicit object avoids process-global assumptions
+ * so future multi-user HTTP transports are not blocked.
+ *
+ * @param {Object} [overrides]
+ * @returns {{
+ *   client_id: string|undefined,
+ *   client_secret: string|undefined,
+ *   refresh_token: string|undefined,
+ *   developer_token: string,
+ *   preferred_login_customer_id: string|undefined
+ * }}
+ */
+export function getCredentials(overrides = {}) {
+  return {
+    client_id: overrides.client_id ?? process.env.GOOGLE_ADS_CLIENT_ID,
+    client_secret: overrides.client_secret ?? process.env.GOOGLE_ADS_CLIENT_SECRET,
+    refresh_token: overrides.refresh_token ?? process.env.GOOGLE_ADS_REFRESH_TOKEN,
+    developer_token: overrides.developer_token ?? (process.env.GOOGLE_ADS_DEVELOPER_TOKEN || ''),
+    preferred_login_customer_id:
+      overrides.preferred_login_customer_id !== undefined
+        ? overrides.preferred_login_customer_id
+        : process.env.GOOGLE_ADS_LOGIN_CUSTOMER_ID,
+  };
+}
+
+function hashKey(parts) {
+  const hash = createHash('sha256');
+  for (const part of parts) {
+    const str = String(part ?? '');
+    hash.update(`${str.length}:${str}|`);
+  }
+  return hash.digest('hex');
+}
 
 /**
- * Initialize and return Google Ads API client
- * Caches client instance for reuse
- * @returns {GoogleAdsApi}
- * @throws {Error} If environment variables are missing or invalid
+ * Compute a stable, non-secret cache key for a GoogleAdsApi client configuration.
+ * @param {Object} creds
+ * @returns {string}
  */
-export function initializeGoogleAdsClient() {
-  if (cachedClient) {
-    return cachedClient;
-  }
+export function getClientCacheKey(creds) {
+  return hashKey([creds.client_id, creds.client_secret, creds.developer_token]);
+}
 
-  // Validate environment first
-  const { valid, missing } = validateEnvironment();
-  if (!valid) {
+/**
+ * Compute a stable, non-secret cache key for a full user credential set.
+ * Used to key account discovery, routing, and per-customer caches.
+ * @param {Object} creds
+ * @returns {string}
+ */
+export function getCredentialCacheKey(creds) {
+  return hashKey([
+    creds.client_id,
+    creds.client_secret,
+    creds.refresh_token,
+    creds.developer_token,
+  ]);
+}
+
+// Credential-keyed GoogleAdsApi client cache (never a single process-wide global)
+const clientCache = new Map();
+
+/**
+ * Clear all auth and routing caches (for tests or forced reset).
+ * @param {string} [credentialKey]
+ */
+export function clearAuthCaches(credentialKey) {
+  if (credentialKey) {
+    clearAccountResolverCache(credentialKey);
+  } else {
+    clientCache.clear();
+    clearAccountResolverCache();
+  }
+}
+
+/**
+ * Initialize and return Google Ads API client, cached by credential key.
+ * @param {Object} [credentialOverrides]
+ * @returns {GoogleAdsApi}
+ * @throws {Error} If required credentials are missing or initialization fails
+ */
+export function initializeGoogleAdsClient(credentialOverrides = {}) {
+  const creds = getCredentials(credentialOverrides);
+
+  const missing = [];
+  if (!creds.client_id) missing.push('GOOGLE_ADS_CLIENT_ID');
+  if (!creds.client_secret) missing.push('GOOGLE_ADS_CLIENT_SECRET');
+  if (!creds.refresh_token) missing.push('GOOGLE_ADS_REFRESH_TOKEN');
+
+  if (missing.length > 0) {
     throw new Error(
       `Missing required environment variables: ${missing.join(', ')}\n` +
       `Please set these variables before starting the server.`
     );
   }
 
-  // Initialize Google Ads client
+  const key = getClientCacheKey(creds);
+  const existing = clientCache.get(key);
+  if (existing) {
+    return existing;
+  }
+
   try {
     // Pass empty string when developer token is omitted so google-ads-api's
-    // callHeaders never puts `undefined` into gRPC metadata.
-    cachedClient = new GoogleAdsApi({
-      client_id: process.env.GOOGLE_ADS_CLIENT_ID,
-      client_secret: process.env.GOOGLE_ADS_CLIENT_SECRET,
-      developer_token: process.env.GOOGLE_ADS_DEVELOPER_TOKEN || '',
+    // callHeaders omits the developer-token header cleanly.
+    const client = new GoogleAdsApi({
+      client_id: creds.client_id,
+      client_secret: creds.client_secret,
+      developer_token: creds.developer_token || '',
     });
 
-    return cachedClient;
+    clientCache.set(key, client);
+    return client;
   } catch (error) {
     throw new Error(`Failed to initialize Google Ads client: ${error.message}`);
   }
 }
 
 /**
- * Get authenticated customer client for a specific account
- * @param {string} customerId - Google Ads account ID (without dashes)
- * @param {string} [loginCustomerId] - MCC account ID to authenticate through (overrides env var)
+ * Create a Customer client for an already-resolved customerId and optional loginCustomerId.
+ * Does NOT implicitly fall back to GOOGLE_ADS_LOGIN_CUSTOMER_ID when loginCustomerId is null/omitted.
+ *
+ * @param {string} customerId - Google Ads account ID
+ * @param {string|null|undefined} [loginCustomerId] - Resolved MCC login_customer_id (or null/undefined for direct access)
+ * @param {Object} [credentialOverrides]
  * @returns {Customer}
  */
-export function getCustomerClient(customerId, loginCustomerId) {
-  const client = initializeGoogleAdsClient();
+export function getCustomerClient(customerId, loginCustomerId = null, credentialOverrides = {}) {
+  const creds = getCredentials(credentialOverrides);
+  const client = initializeGoogleAdsClient(creds);
   const normalizedCustomerId = normalizeCustomerId(customerId, 'customer_id');
-  const rawLoginId = loginCustomerId || process.env.GOOGLE_ADS_LOGIN_CUSTOMER_ID;
-  const normalizedLoginId = rawLoginId
-    ? normalizeCustomerId(rawLoginId, loginCustomerId ? 'login_customer_id' : 'GOOGLE_ADS_LOGIN_CUSTOMER_ID')
+  const normalizedLoginId = loginCustomerId
+    ? normalizeCustomerId(loginCustomerId, 'login_customer_id')
     : undefined;
 
   return client.Customer({
     customer_id: normalizedCustomerId,
-    refresh_token: process.env.GOOGLE_ADS_REFRESH_TOKEN,
+    refresh_token: creds.refresh_token,
     login_customer_id: normalizedLoginId,
+  });
+}
+
+/**
+ * Resolve login_customer_id for a target account using the 4-step resolver.
+ *
+ * @param {Object} options
+ * @param {string} options.customerId
+ * @param {string} [options.explicitLoginCustomerId]
+ * @param {Object} [options.credentials]
+ * @param {boolean} [options.forceRefresh=false]
+ * @param {Object} [deps] - Optional dependency overrides for testing
+ * @returns {Promise<{ loginCustomerId: string|null, source: string, fromCache: boolean }>}
+ */
+export async function resolveCustomerRouting(
+  { customerId, explicitLoginCustomerId, credentials, forceRefresh = false },
+  deps = {}
+) {
+  const creds = getCredentials(credentials);
+  const credentialKey = deps.credentialKey || getCredentialCacheKey(creds);
+
+  const createClientForResolver = deps.createCustomerClient ||
+    ((cid, lid) => getCustomerClient(cid, lid, creds));
+
+  const listAccessible = deps.listAccessibleCustomers || (async () => {
+    const client = initializeGoogleAdsClient(creds);
+    return client.listAccessibleCustomers(creds.refresh_token);
+  });
+
+  return resolveLoginCustomerId({
+    customerId,
+    explicitLoginCustomerId,
+    preferredLoginCustomerId: creds.preferred_login_customer_id,
+    credentialKey,
+    listAccessibleCustomers: listAccessible,
+    createCustomerClient: createClientForResolver,
+    forceRefresh,
+    concurrency: deps.concurrency,
+    cacheTtlMs: deps.cacheTtlMs,
+  });
+}
+
+/**
+ * Resolve login_customer_id, create a Customer client, and run operationFn(customer, resolution).
+ * On a permission error when login_customer_id was not forced explicitly, refreshes the
+ * routing cache once; if a different login_customer_id is resolved, retries the operation once,
+ * otherwise refuses with the permission error.
+ *
+ * @template T
+ * @param {Object} options
+ * @param {string} options.customerId
+ * @param {string} [options.explicitLoginCustomerId]
+ * @param {Object} [options.credentials]
+ * @param {(customer: Object, resolution: { loginCustomerId: string|null, source: string, fromCache: boolean }) => Promise<T>} operationFn
+ * @param {Object} [deps] - Optional dependency overrides for testing
+ * @returns {Promise<{ result: T, resolution: { loginCustomerId: string|null, source: string, fromCache: boolean } }>}
+ */
+export async function withResolvedCustomer(
+  { customerId, explicitLoginCustomerId, credentials },
+  operationFn,
+  deps = {}
+) {
+  const creds = getCredentials(credentials);
+  const normalizedCustomerId = normalizeCustomerId(customerId, 'customer_id');
+
+  // Legacy test shortcut: if caller provides a direct getCustomerClient override without
+  // routing overrides, still support explicit/direct routing seamlessly.
+  const createClient = deps.createCustomerClient ||
+    deps.getCustomerClient ||
+    ((cid, lid) => getCustomerClient(cid, lid, creds));
+
+  let resolution;
+  if (deps.resolveRouting) {
+    resolution = await deps.resolveRouting({
+      customerId: normalizedCustomerId,
+      explicitLoginCustomerId,
+      credentials: creds,
+      forceRefresh: false,
+    });
+  } else {
+    resolution = await resolveCustomerRouting(
+      {
+        customerId: normalizedCustomerId,
+        explicitLoginCustomerId,
+        credentials: creds,
+        forceRefresh: false,
+      },
+      deps
+    );
+  }
+
+  const customer = createClient(normalizedCustomerId, resolution.loginCustomerId);
+
+  try {
+    const result = await operationFn(customer, resolution);
+    return { result, resolution };
+  } catch (error) {
+    // Only auto-refresh on permission errors when login_customer_id wasn't forced explicitly
+    if (!isPermissionError(error) || resolution.source === 'explicit') {
+      throw error;
+    }
+
+    const refreshed = deps.resolveRouting
+      ? await deps.resolveRouting({
+          customerId: normalizedCustomerId,
+          explicitLoginCustomerId,
+          credentials: creds,
+          forceRefresh: true,
+        })
+      : await resolveCustomerRouting(
+          {
+            customerId: normalizedCustomerId,
+            explicitLoginCustomerId,
+            credentials: creds,
+            forceRefresh: true,
+          },
+          deps
+        );
+
+    // If the refreshed routing still points to the same login_customer_id, refuse immediately
+    if (refreshed.loginCustomerId === resolution.loginCustomerId) {
+      throw error;
+    }
+
+    const refreshedCustomer = createClient(normalizedCustomerId, refreshed.loginCustomerId);
+    const result = await operationFn(refreshedCustomer, refreshed);
+    return { result, resolution: refreshed };
+  }
+}
+
+/**
+ * Helper for list_accounts to discover all accessible hierarchies with credential-keyed caching.
+ * @param {Object} [options]
+ * @param {Object} [deps]
+ */
+export async function discoverAccounts({ credentials, forceRefresh = false } = {}, deps = {}) {
+  const creds = getCredentials(credentials);
+  const credentialKey = deps.credentialKey || getCredentialCacheKey(creds);
+
+  const createClientForResolver = deps.createCustomerClient ||
+    ((cid, lid) => getCustomerClient(cid, lid, creds));
+
+  const listAccessible = deps.listAccessibleCustomers || (async () => {
+    const client = initializeGoogleAdsClient(creds);
+    return client.listAccessibleCustomers(creds.refresh_token);
+  });
+
+  return discoverAccessibleHierarchies({
+    credentialKey,
+    listAccessibleCustomers: listAccessible,
+    createCustomerClient: createClientForResolver,
+    forceRefresh,
+    concurrency: deps.concurrency,
+    cacheTtlMs: deps.cacheTtlMs,
+  });
+}
+
+/**
+ * Helper for list_accounts to enumerate a single explicit MCC.
+ * @param {{ loginCustomerId: string, credentials?: Object }} options
+ * @param {Object} [deps]
+ */
+export async function enumerateMccAccounts({ loginCustomerId, credentials }, deps = {}) {
+  const creds = getCredentials(credentials);
+  const createClientForResolver = deps.createCustomerClient ||
+    ((cid, lid) => getCustomerClient(cid, lid, creds));
+
+  return listAccountsUnderMcc({
+    loginCustomerId,
+    createCustomerClient: createClientForResolver,
   });
 }

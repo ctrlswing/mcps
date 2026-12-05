@@ -1,4 +1,4 @@
-import { getCustomerClient } from '../auth.js';
+import { withResolvedCustomer } from '../auth.js';
 import { formatSuccess, formatError } from '../utils/response-format.js';
 import { normalizeOperations } from '../utils/operation-transform.js';
 import { getCustomerId } from '../utils/validation.js';
@@ -153,13 +153,30 @@ export async function mutate(params = {}, _deps = {}) {
   }
 
   let response;
+  let resolution;
   try {
-    const resolveCustomer = _deps.getCustomerClient || getCustomerClient;
-    const customer = resolveCustomer(customer_id, login_customer_id);
-    response = await customer.mutateResources(normalizedOps, {
-      partial_failure,
-      validate_only: dry_run
-    });
+    const routingDeps = { ..._deps };
+    if (_deps.getCustomerClient && !_deps.resolveRouting && !_deps.listAccessibleCustomers) {
+      routingDeps.resolveRouting = async ({ explicitLoginCustomerId }) => ({
+        loginCustomerId: explicitLoginCustomerId || null,
+        source: explicitLoginCustomerId ? 'explicit' : 'direct',
+        fromCache: false,
+      });
+    }
+
+    const outcome = await withResolvedCustomer(
+      {
+        customerId: customer_id,
+        explicitLoginCustomerId: login_customer_id,
+      },
+      (customer) => customer.mutateResources(normalizedOps, {
+        partial_failure,
+        validate_only: dry_run
+      }),
+      routingDeps
+    );
+    response = outcome.result;
+    resolution = outcome.resolution;
   } catch (error) {
     // A thrown exception means the entire RPC failed — zero operations succeeded.
     return formatError(error);
@@ -192,6 +209,8 @@ export async function mutate(params = {}, _deps = {}) {
       success_count: successCount,
       failure_count: failCount,
       customer_id,
+      login_customer_id: resolution.loginCustomerId,
+      login_customer_source: resolution.source,
       ...(partialFailureErrors.length > 0 && { errors: partialFailureErrors })
     }
   });

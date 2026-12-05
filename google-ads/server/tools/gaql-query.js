@@ -1,4 +1,4 @@
-import { getCustomerClient } from '../auth.js';
+import { withResolvedCustomer } from '../auth.js';
 import { formatSuccess, formatError } from '../utils/response-format.js';
 import { getCustomerId } from '../utils/validation.js';
 
@@ -186,11 +186,25 @@ export async function runGaqlQuery(params = {}, _deps = {}) {
       MAX_QUERY_LIMIT
     );
 
-    const resolveCustomer = _deps.getCustomerClient || getCustomerClient;
-    const customer = resolveCustomer(customerId, params.login_customer_id);
+    const routingDeps = { ..._deps };
+    // Preserve unit tests that pass a simple getCustomerClient mock without routing discovery
+    if (_deps.getCustomerClient && !_deps.resolveRouting && !_deps.listAccessibleCustomers) {
+      routingDeps.resolveRouting = async ({ explicitLoginCustomerId }) => ({
+        loginCustomerId: explicitLoginCustomerId || null,
+        source: explicitLoginCustomerId ? 'explicit' : 'direct',
+        fromCache: false,
+      });
+    }
 
     const startTime = Date.now();
-    const rawResults = await customer.query(finalQuery);
+    const { result: rawResults, resolution } = await withResolvedCustomer(
+      {
+        customerId,
+        explicitLoginCustomerId: params.login_customer_id,
+      },
+      (customer) => customer.query(finalQuery),
+      routingDeps
+    );
     const executionTime = Date.now() - startTime;
 
     const probeEnabled = fetchLimit > effectiveLimit;
@@ -214,6 +228,8 @@ export async function runGaqlQuery(params = {}, _deps = {}) {
       },
       metadata: {
         customer_id: customerId,
+        login_customer_id: resolution.loginCustomerId,
+        login_customer_source: resolution.source,
         row_count: rowCount,
         field_count: fields.length,
         execution_time_ms: executionTime,

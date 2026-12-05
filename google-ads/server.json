@@ -41,7 +41,7 @@
         },
         {
           "name": "GOOGLE_ADS_LOGIN_CUSTOMER_ID",
-          "description": "Default manager (MCC) account ID (10 digits, no dashes).",
+          "description": "Preferred manager (MCC) account ID (10 digits; checked first during auto-routing, not forced for accounts in other MCCs).",
           "isRequired": false,
           "isSecret": false,
           "format": "string"
