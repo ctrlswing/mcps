@@ -1,6 +1,3 @@
-// Mutation keywords to block for read-only safety
-const MUTATION_KEYWORDS = ['create', 'update', 'remove', 'mutate', 'delete'];
-
 /**
  * Normalize and validate a Google Ads customer ID.
  * Accepts dashes and spaces (e.g. "123-456-7890" or "123 456 7890") and requires exactly 10 digits.
@@ -38,22 +35,4 @@ export function getCustomerId(params = {}) {
     throw new Error('customer_id parameter or GOOGLE_ADS_DEFAULT_CUSTOMER_ID environment variable required');
   }
   return normalizeCustomerId(rawCustomerId, hasParam ? 'customer_id' : 'GOOGLE_ADS_DEFAULT_CUSTOMER_ID');
-}
-
-/**
- * Check query for mutation keywords and block if found
- * @param {string} query - GAQL query string
- * @throws {Error} If query contains mutation keywords
- */
-export function blockMutations(query) {
-  const lowerQuery = query.toLowerCase();
-
-  for (const keyword of MUTATION_KEYWORDS) {
-    if (lowerQuery.includes(keyword)) {
-      throw new Error(
-        `Mutation operations not allowed in query tool. Query contains: "${keyword}". ` +
-        `Use the mutate tool for write operations.`
-      );
-    }
-  }
 }

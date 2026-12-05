@@ -4,10 +4,7 @@
 
 import { test, describe } from 'node:test';
 import assert from 'node:assert';
-import {
-  getCustomerId,
-  blockMutations
-} from '../server/utils/validation.js';
+import { getCustomerId } from '../server/utils/validation.js';
 
 // ============================================
 // getCustomerId Edge Cases
@@ -60,45 +57,5 @@ describe('getCustomerId', () => {
     const result = getCustomerId({ customer_id: '' });
     assert.strictEqual(result, '2222222222');
     process.env.GOOGLE_ADS_DEFAULT_CUSTOMER_ID = originalEnv;
-  });
-});
-
-// ============================================
-// blockMutations Edge Cases
-// ============================================
-
-describe('blockMutations edge cases', () => {
-  test('blocks query with "update" in column name', () => {
-    // This should ideally be handled better, but documenting current behavior
-    assert.throws(
-      () => blockMutations('SELECT last_update_date FROM table'),
-      /Mutation operations not allowed/
-    );
-  });
-
-  test('allows empty query', () => {
-    assert.doesNotThrow(() => {
-      blockMutations('');
-    });
-  });
-
-  test('allows whitespace-only query', () => {
-    assert.doesNotThrow(() => {
-      blockMutations('   \n\t   ');
-    });
-  });
-
-  test('blocks mixed case mutations', () => {
-    assert.throws(
-      () => blockMutations('CrEaTe campaign'),
-      /Mutation operations not allowed/
-    );
-  });
-
-  test('blocks mutation at end of query', () => {
-    assert.throws(
-      () => blockMutations('SELECT * FROM campaign REMOVE'),
-      /Mutation operations not allowed/
-    );
   });
 });

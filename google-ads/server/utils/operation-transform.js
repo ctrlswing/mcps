@@ -36,10 +36,16 @@ const CAMPAIGN_BIDDING_STRATEGIES = [
 ];
 
 /**
- * Default value for EU political advertising field.
+ * Explicit valid values for EU political advertising declaration.
  * Required for all campaign creation since API v19.2 (September 2025).
+ * UNSPECIFIED (0) and UNKNOWN (1) are rejected — callers must make an explicit legal declaration.
  */
-const DEFAULT_EU_POLITICAL_ADVERTISING = 'DOES_NOT_CONTAIN_EU_POLITICAL_ADVERTISING';
+const VALID_EU_POLITICAL_ADVERTISING = new Set([
+  'CONTAINS_EU_POLITICAL_ADVERTISING',
+  'DOES_NOT_CONTAIN_EU_POLITICAL_ADVERTISING',
+  2,
+  3,
+]);
 
 /**
  * Resource name URL path segments to entity type mapping
@@ -150,7 +156,7 @@ function inferEntityFromCreateResource(resource) {
 
 /**
  * Process campaign resource for CREATE operations.
- * - Adds required contains_eu_political_advertising field if missing
+ * - Requires an explicit contains_eu_political_advertising declaration
  * - Validates bidding strategy is present
  * @param {Object} resource - Campaign resource object
  * @param {number} index - Operation index for error messages
@@ -159,13 +165,14 @@ function inferEntityFromCreateResource(resource) {
  */
 function processCampaignCreate(resource, index) {
   const warnings = [];
-  let processedResource = { ...resource };
+  const processedResource = { ...resource };
 
-  // Add EU political advertising field if missing (required since API v19.2)
-  if (!processedResource.contains_eu_political_advertising) {
-    processedResource.contains_eu_political_advertising = DEFAULT_EU_POLITICAL_ADVERTISING;
-    warnings.push(
-      `Operation ${index}: Auto-added contains_eu_political_advertising='${DEFAULT_EU_POLITICAL_ADVERTISING}' (required since API v19.2)`
+  // Require explicit EU political advertising value (required since API v19.2)
+  const euValue = processedResource.contains_eu_political_advertising;
+  if (!VALID_EU_POLITICAL_ADVERTISING.has(euValue)) {
+    throw new Error(
+      `Operation ${index}: Campaign CREATE requires an explicit contains_eu_political_advertising value ` +
+      `('CONTAINS_EU_POLITICAL_ADVERTISING' or 'DOES_NOT_CONTAIN_EU_POLITICAL_ADVERTISING').`
     );
   }
 

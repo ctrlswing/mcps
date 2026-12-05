@@ -1,6 +1,6 @@
 import { test, describe, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert';
-import { getCustomerId, normalizeCustomerId, blockMutations } from './server/utils/validation.js';
+import { getCustomerId, normalizeCustomerId } from './server/utils/validation.js';
 
 const originalCustomerId = process.env.GOOGLE_ADS_DEFAULT_CUSTOMER_ID;
 
@@ -73,49 +73,6 @@ describe('getCustomerId', () => {
     assert.throws(
       () => normalizeCustomerId(1234567890),
       /Invalid customer_id.*string/
-    );
-  });
-});
-
-describe('blockMutations', () => {
-  test('allows SELECT queries', () => {
-    assert.doesNotThrow(() => {
-      blockMutations('SELECT campaign.id FROM campaign');
-    });
-  });
-
-  test('blocks CREATE', () => {
-    assert.throws(
-      () => blockMutations('CREATE campaign'),
-      /Mutation operations not allowed.*create/
-    );
-  });
-
-  test('blocks UPDATE', () => {
-    assert.throws(
-      () => blockMutations('UPDATE campaign SET status'),
-      /Mutation operations not allowed.*update/
-    );
-  });
-
-  test('blocks DELETE', () => {
-    assert.throws(
-      () => blockMutations('DELETE FROM campaign'),
-      /Mutation operations not allowed.*delete/
-    );
-  });
-
-  test('blocks MUTATE', () => {
-    assert.throws(
-      () => blockMutations('MUTATE campaign'),
-      /Mutation operations not allowed.*mutate/
-    );
-  });
-
-  test('case insensitive blocking', () => {
-    assert.throws(
-      () => blockMutations('select * from campaign; DELETE all'),
-      /Mutation operations not allowed/
     );
   });
 });

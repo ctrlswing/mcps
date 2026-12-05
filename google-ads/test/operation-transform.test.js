@@ -512,7 +512,8 @@ describe('normalizeOperations', () => {
           advertising_channel_type: 'SEARCH',
           campaign_budget: 'customers/123/campaignBudgets/456',
           status: 'PAUSED',
-          manual_cpc: {}
+          manual_cpc: {},
+          contains_eu_political_advertising: 'DOES_NOT_CONTAIN_EU_POLITICAL_ADVERTISING'
         }
       }];
 
@@ -548,7 +549,8 @@ describe('normalizeOperations', () => {
           advertising_channel_type: 'DISPLAY',
           campaign_budget: 'customers/123/campaignBudgets/456',
           target_cpa: { target_cpa_micros: 25000000 },
-          network_settings: { target_content_network: true }
+          network_settings: { target_content_network: true },
+          contains_eu_political_advertising: 'DOES_NOT_CONTAIN_EU_POLITICAL_ADVERTISING'
         }
       }];
 
@@ -601,7 +603,8 @@ describe('normalizeOperations', () => {
           advertising_channel_type: 'SEARCH',
           campaign_budget: 'customers/123/campaignBudgets/456',
           status: 'PAUSED',
-          manual_cpc: {}  // Bidding strategy required since API v19.2
+          manual_cpc: {},
+          contains_eu_political_advertising: 'DOES_NOT_CONTAIN_EU_POLITICAL_ADVERTISING'
         }
       }];
 
@@ -619,7 +622,7 @@ describe('normalizeOperations', () => {
 
   describe('Campaign creation - EU political advertising', () => {
 
-    test('auto-adds contains_eu_political_advertising if missing', () => {
+    test('refuses campaign create when contains_eu_political_advertising is missing', () => {
       const operations = [{
         entity: 'campaign',
         operation: 'create',
@@ -631,36 +634,57 @@ describe('normalizeOperations', () => {
         }
       }];
 
-      const { operations: result, warnings } = normalizeOperations(operations);
-
-      assert.strictEqual(
-        result[0].resource.contains_eu_political_advertising,
-        'DOES_NOT_CONTAIN_EU_POLITICAL_ADVERTISING'
+      assert.throws(
+        () => normalizeOperations(operations),
+        /Campaign CREATE requires an explicit contains_eu_political_advertising value/
       );
-      assert.ok(warnings.some(w => w.includes('contains_eu_political_advertising')));
     });
 
-    test('preserves existing contains_eu_political_advertising value', () => {
-      const operations = [{
-        entity: 'campaign',
-        operation: 'create',
-        resource: {
-          name: 'Test Campaign',
-          advertising_channel_type: 'SEARCH',
-          campaign_budget: 'customers/123/campaignBudgets/456',
-          manual_cpc: {},
-          contains_eu_political_advertising: 'CONTAINS_EU_POLITICAL_ADVERTISING'
-        }
-      }];
+    test('refuses campaign create with UNSPECIFIED, UNKNOWN, or invalid EU political values', () => {
+      for (const badValue of ['', null, 'UNSPECIFIED', 'UNKNOWN', 0, 1, 'MAYBE']) {
+        const operations = [{
+          entity: 'campaign',
+          operation: 'create',
+          resource: {
+            name: 'Test Campaign',
+            advertising_channel_type: 'SEARCH',
+            campaign_budget: 'customers/123/campaignBudgets/456',
+            manual_cpc: {},
+            contains_eu_political_advertising: badValue
+          }
+        }];
 
-      const { operations: result, warnings } = normalizeOperations(operations);
+        assert.throws(
+          () => normalizeOperations(operations),
+          /Campaign CREATE requires an explicit contains_eu_political_advertising value/
+        );
+      }
+    });
 
-      assert.strictEqual(
-        result[0].resource.contains_eu_political_advertising,
-        'CONTAINS_EU_POLITICAL_ADVERTISING'
-      );
-      // Should not have a warning about adding the field
-      assert.ok(!warnings.some(w => w.includes('Auto-added contains_eu_political_advertising')));
+    test('preserves explicit contains_eu_political_advertising value', () => {
+      for (const goodValue of [
+        'CONTAINS_EU_POLITICAL_ADVERTISING',
+        'DOES_NOT_CONTAIN_EU_POLITICAL_ADVERTISING',
+        2,
+        3
+      ]) {
+        const operations = [{
+          entity: 'campaign',
+          operation: 'create',
+          resource: {
+            name: 'Test Campaign',
+            advertising_channel_type: 'SEARCH',
+            campaign_budget: 'customers/123/campaignBudgets/456',
+            manual_cpc: {},
+            contains_eu_political_advertising: goodValue
+          }
+        }];
+
+        const { operations: result, warnings } = normalizeOperations(operations);
+
+        assert.strictEqual(result[0].resource.contains_eu_political_advertising, goodValue);
+        assert.strictEqual(warnings.length, 0);
+      }
     });
 
     test('throws error if bidding strategy is missing', () => {
@@ -670,7 +694,8 @@ describe('normalizeOperations', () => {
         resource: {
           name: 'Test Campaign',
           advertising_channel_type: 'SEARCH',
-          campaign_budget: 'customers/123/campaignBudgets/456'
+          campaign_budget: 'customers/123/campaignBudgets/456',
+          contains_eu_political_advertising: 'DOES_NOT_CONTAIN_EU_POLITICAL_ADVERTISING'
           // No bidding strategy
         }
       }];
@@ -699,6 +724,7 @@ describe('normalizeOperations', () => {
             name: 'Test Campaign',
             advertising_channel_type: 'SEARCH',
             campaign_budget: 'customers/123/campaignBudgets/456',
+            contains_eu_political_advertising: 'DOES_NOT_CONTAIN_EU_POLITICAL_ADVERTISING',
             ...bidding
           }
         }];
@@ -709,13 +735,30 @@ describe('normalizeOperations', () => {
       }
     });
 
-    test('works with standard format campaign create', () => {
+    test('refuses standard format campaign create without explicit contains_eu_political_advertising', () => {
       const operations = [{
         create: {
           name: 'Test Campaign',
           advertising_channel_type: 'SEARCH',
           campaign_budget: 'customers/123/campaignBudgets/456',
           manual_cpc: {}
+        }
+      }];
+
+      assert.throws(
+        () => normalizeOperations(operations),
+        /Campaign CREATE requires an explicit contains_eu_political_advertising value/
+      );
+    });
+
+    test('works with standard format campaign create when explicit value provided', () => {
+      const operations = [{
+        create: {
+          name: 'Test Campaign',
+          advertising_channel_type: 'SEARCH',
+          campaign_budget: 'customers/123/campaignBudgets/456',
+          manual_cpc: {},
+          contains_eu_political_advertising: 'DOES_NOT_CONTAIN_EU_POLITICAL_ADVERTISING'
         }
       }];
 

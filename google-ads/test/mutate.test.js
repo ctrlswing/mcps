@@ -1,456 +1,187 @@
 /**
  * Unit tests for mutate tool logic
- * Tests partial failure handling, resource_name extraction, and response formatting
+ * Tests real mutate() execution, partial failure handling, and per-operation success counting
  */
 
 import { test, describe } from 'node:test';
-import assert from 'node:assert';
+import assert from 'node:assert/strict';
+import {
+  mutate,
+  processMutateResponse,
+  extractResultResourceName,
+} from '../server/tools/mutate.js';
 
-// ============================================
-// Mock Response Fixtures
-// ============================================
-
-const MOCK_SUCCESS_RESPONSE = {
-  mutate_operation_responses: [
-    {
-      campaign_result: {
-        resource_name: 'customers/1234567890/campaigns/111',
-        campaign: null
-      },
-      response: 'campaign_result'
-    }
-  ],
-  partial_failure_error: null
-};
-
-const MOCK_MULTI_SUCCESS_RESPONSE = {
-  mutate_operation_responses: [
-    {
+describe('extractResultResourceName', () => {
+  test('extracts from campaign_result via response discriminant', () => {
+    const item = {
       campaign_result: { resource_name: 'customers/1234567890/campaigns/111' },
-      response: 'campaign_result'
-    },
-    {
-      campaign_result: { resource_name: 'customers/1234567890/campaigns/222' },
-      response: 'campaign_result'
-    }
-  ],
-  partial_failure_error: null
-};
-
-const MOCK_PARTIAL_FAILURE_ERROR = {
-  errors: [
-    {
-      error_code: { mutate_error: 'RESOURCE_NOT_FOUND' },
-      message: 'Resource was not found.',
-      location: {
-        field_path_elements: [
-          { field_name: 'mutate_operations', index: 1 }
-        ]
-      }
-    }
-  ],
-  request_id: 'test-request-id'
-};
-
-const MOCK_ALL_FAILED_ERRORS = [
-  {
-    error_code: { mutate_error: 'RESOURCE_NOT_FOUND' },
-    message: 'Resource was not found.',
-    location: { field_path_elements: [{ index: 0 }] }
-  },
-  {
-    error_code: { mutate_error: 'INVALID_ARGUMENT' },
-    message: 'Invalid status value.',
-    location: { field_path_elements: [{ index: 1 }] }
-  }
-];
-
-// ============================================
-// Helper: Process mutation response (mirrors mutate.js logic)
-// ============================================
-
-function processMutationResponse(response, operations, partialFailureErrors = []) {
-  const results = response.mutate_operation_responses || [];
-
-  // Check for partial failure errors in response body
-  if (response.partial_failure_error) {
-    const errorDetails = response.partial_failure_error.errors
-      || response.partial_failure_error.details
-      || [];
-
-    for (const error of errorDetails) {
-      partialFailureErrors.push({
-        message: error.message || error.error_message || JSON.stringify(error),
-        error_code: error.error_code || error.code,
-        operation_index: error.location?.field_path_elements?.[0]?.index ?? -1
-      });
-    }
-  }
-
-  const failCount = partialFailureErrors.length;
-  const successCount = operations.length - failCount;
-
-  // Extract resource names from nested result structure
-  const extractedResults = results.map(r => {
-    const resultKey = r?.response;
-    const resultData = resultKey ? r[resultKey] : r;
-    return { resource_name: resultData?.resource_name || null };
+      response: 'campaign_result',
+    };
+    assert.equal(extractResultResourceName(item), 'customers/1234567890/campaigns/111');
   });
 
-  return { successCount, failCount, extractedResults, partialFailureErrors };
-}
-
-function extractPartialFailureFromError(error) {
-  const partialFailureErrors = [];
-  if (error.errors && Array.isArray(error.errors)) {
-    for (const err of error.errors) {
-      const opIndex = err.location?.field_path_elements?.[0]?.index ?? -1;
-      partialFailureErrors.push({
-        message: err.message || JSON.stringify(err.error_code),
-        error_code: err.error_code,
-        operation_index: opIndex
-      });
-    }
-  }
-  return partialFailureErrors;
-}
-
-// ============================================
-// Tests
-// ============================================
-
-describe('Mutate Response Processing', () => {
-
-  describe('Successful mutations', () => {
-
-    test('extracts resource_name from single campaign result', () => {
-      const operations = [{ entity: 'campaign', operation: 'update', resource: {} }];
-      const { successCount, failCount, extractedResults } = processMutationResponse(
-        MOCK_SUCCESS_RESPONSE, operations
-      );
-
-      assert.strictEqual(successCount, 1);
-      assert.strictEqual(failCount, 0);
-      assert.strictEqual(extractedResults[0].resource_name, 'customers/1234567890/campaigns/111');
-    });
-
-    test('extracts resource_names from multiple results', () => {
-      const operations = [
-        { entity: 'campaign', operation: 'update', resource: {} },
-        { entity: 'campaign', operation: 'update', resource: {} }
-      ];
-      const { successCount, failCount, extractedResults } = processMutationResponse(
-        MOCK_MULTI_SUCCESS_RESPONSE, operations
-      );
-
-      assert.strictEqual(successCount, 2);
-      assert.strictEqual(failCount, 0);
-      assert.strictEqual(extractedResults[0].resource_name, 'customers/1234567890/campaigns/111');
-      assert.strictEqual(extractedResults[1].resource_name, 'customers/1234567890/campaigns/222');
-    });
-
-    test('handles empty response for dry_run', () => {
-      const operations = [{ entity: 'campaign', operation: 'update', resource: {} }];
-      const { successCount, failCount, extractedResults } = processMutationResponse(
-        { mutate_operation_responses: [], partial_failure_error: null },
-        operations
-      );
-
-      assert.strictEqual(successCount, 1);
-      assert.strictEqual(failCount, 0);
-      assert.strictEqual(extractedResults.length, 0);
-    });
+  test('extracts from *_result key even without response discriminant', () => {
+    const item = {
+      ad_group_criterion_result: { resource_name: 'customers/1234567890/adGroupCriteria/1~2' },
+    };
+    assert.equal(extractResultResourceName(item), 'customers/1234567890/adGroupCriteria/1~2');
   });
 
-  describe('Resource name extraction', () => {
+  test('returns null for empty failed slot', () => {
+    assert.equal(extractResultResourceName({}), null);
+    assert.equal(extractResultResourceName({ response: null }), null);
+  });
+});
 
-    test('extracts from campaign_result', () => {
-      const response = {
-        mutate_operation_responses: [{
-          campaign_result: { resource_name: 'customers/123/campaigns/456' },
-          response: 'campaign_result'
-        }],
-        partial_failure_error: null
-      };
-      const { extractedResults } = processMutationResponse(response, [{}]);
-      assert.strictEqual(extractedResults[0].resource_name, 'customers/123/campaigns/456');
-    });
+describe('processMutateResponse', () => {
+  test('counts successes directly from populated results, not operations minus errors', () => {
+    // 3 operations: 2 succeeded (indices 0 and 2), 1 failed (index 1) emitting TWO errors!
+    const response = {
+      mutate_operation_responses: [
+        { campaign_result: { resource_name: 'customers/1234567890/campaigns/111' }, response: 'campaign_result' },
+        {}, // failed operation slot
+        { campaign_result: { resource_name: 'customers/1234567890/campaigns/333' }, response: 'campaign_result' },
+      ],
+      partial_failure_error: {
+        errors: [
+          {
+            message: 'Error A on op 1',
+            error_code: { field_error: 'REQUIRED' },
+            location: { field_path_elements: [{ field_name: 'mutate_operations', index: 1 }] },
+          },
+          {
+            message: 'Error B on op 1',
+            error_code: { field_error: 'INVALID_VALUE' },
+            location: { field_path_elements: [{ field_name: 'mutate_operations', index: 1 }] },
+          },
+        ],
+      },
+    };
 
-    test('extracts from ad_group_result', () => {
-      const response = {
-        mutate_operation_responses: [{
-          ad_group_result: { resource_name: 'customers/123/adGroups/789' },
-          response: 'ad_group_result'
-        }],
-        partial_failure_error: null
-      };
-      const { extractedResults } = processMutationResponse(response, [{}]);
-      assert.strictEqual(extractedResults[0].resource_name, 'customers/123/adGroups/789');
-    });
-
-    test('extracts from ad_group_criterion_result', () => {
-      const response = {
-        mutate_operation_responses: [{
-          ad_group_criterion_result: { resource_name: 'customers/123/adGroupCriteria/456~789' },
-          response: 'ad_group_criterion_result'
-        }],
-        partial_failure_error: null
-      };
-      const { extractedResults } = processMutationResponse(response, [{}]);
-      assert.strictEqual(extractedResults[0].resource_name, 'customers/123/adGroupCriteria/456~789');
-    });
-
-    test('handles missing resource_name gracefully', () => {
-      const response = {
-        mutate_operation_responses: [{ response: null }],
-        partial_failure_error: null
-      };
-      const { extractedResults } = processMutationResponse(response, [{}]);
-      assert.strictEqual(extractedResults[0].resource_name, null);
-    });
-
-    test('handles undefined response field', () => {
-      const response = {
-        mutate_operation_responses: [{}],
-        partial_failure_error: null
-      };
-      const { extractedResults } = processMutationResponse(response, [{}]);
-      assert.strictEqual(extractedResults[0].resource_name, null);
-    });
+    const res = processMutateResponse(response, 3, false);
+    assert.equal(res.successCount, 2);
+    assert.equal(res.failCount, 1);
+    assert.equal(res.partialFailureErrors.length, 2);
+    assert.equal(res.extractedResults[0].resource_name, 'customers/1234567890/campaigns/111');
+    assert.equal(res.extractedResults[1].resource_name, null);
+    assert.equal(res.extractedResults[2].resource_name, 'customers/1234567890/campaigns/333');
   });
 
-  describe('Partial failure from thrown exception', () => {
-
-    test('extracts errors from exception with errors array', () => {
-      const error = {
-        errors: MOCK_PARTIAL_FAILURE_ERROR.errors,
-        request_id: 'test-id'
-      };
-      const partialFailureErrors = extractPartialFailureFromError(error);
-
-      assert.strictEqual(partialFailureErrors.length, 1);
-      assert.strictEqual(partialFailureErrors[0].operation_index, 1);
-      assert.ok(partialFailureErrors[0].message.includes('not found'));
-    });
-
-    test('calculates correct success count with partial failures', () => {
-      const operations = [{}, {}]; // 2 operations
-      const partialFailureErrors = extractPartialFailureFromError({
-        errors: MOCK_PARTIAL_FAILURE_ERROR.errors
-      });
-
-      const { successCount, failCount } = processMutationResponse(
-        { mutate_operation_responses: [], partial_failure_error: null },
-        operations,
-        partialFailureErrors
-      );
-
-      assert.strictEqual(successCount, 1);
-      assert.strictEqual(failCount, 1);
-    });
-
-    test('extracts multiple errors with correct indices', () => {
-      const error = { errors: MOCK_ALL_FAILED_ERRORS };
-      const partialFailureErrors = extractPartialFailureFromError(error);
-
-      assert.strictEqual(partialFailureErrors.length, 2);
-      assert.strictEqual(partialFailureErrors[0].operation_index, 0);
-      assert.strictEqual(partialFailureErrors[1].operation_index, 1);
-      assert.ok(partialFailureErrors[0].message.includes('not found'));
-      assert.ok(partialFailureErrors[1].message.includes('Invalid'));
-    });
-
-    test('handles missing location gracefully', () => {
-      const error = {
-        errors: [{
-          error_code: { mutate_error: 'UNKNOWN' },
-          message: 'Unknown error'
-          // no location field
-        }]
-      };
-      const partialFailureErrors = extractPartialFailureFromError(error);
-
-      assert.strictEqual(partialFailureErrors.length, 1);
-      assert.strictEqual(partialFailureErrors[0].operation_index, -1);
-    });
-
-    test('handles missing message gracefully', () => {
-      const error = {
-        errors: [{
-          error_code: { mutate_error: 'RESOURCE_NOT_FOUND' },
-          location: { field_path_elements: [{ index: 0 }] }
-          // no message field
-        }]
-      };
-      const partialFailureErrors = extractPartialFailureFromError(error);
-
-      assert.strictEqual(partialFailureErrors.length, 1);
-      assert.ok(partialFailureErrors[0].message.includes('RESOURCE_NOT_FOUND'));
-    });
+  test('counts 0 successes on dry_run=false when mutate_operation_responses is empty', () => {
+    const res = processMutateResponse({ mutate_operation_responses: [], partial_failure_error: null }, 2, false);
+    assert.equal(res.successCount, 0);
+    assert.equal(res.failCount, 2);
   });
 
-  describe('All operations failed detection', () => {
-
-    test('detects all operations failed', () => {
-      const operations = [{}, {}]; // 2 operations
-      const partialFailureErrors = extractPartialFailureFromError({
-        errors: MOCK_ALL_FAILED_ERRORS
-      });
-
-      const allFailed = partialFailureErrors.length >= operations.length;
-      assert.strictEqual(allFailed, true);
-    });
-
-    test('detects partial success (not all failed)', () => {
-      const operations = [{}, {}, {}]; // 3 operations
-      const partialFailureErrors = extractPartialFailureFromError({
-        errors: MOCK_PARTIAL_FAILURE_ERROR.errors // only 1 error
-      });
-
-      const allFailed = partialFailureErrors.length >= operations.length;
-      assert.strictEqual(allFailed, false);
-    });
-
-    test('concatenates error messages', () => {
-      const partialFailureErrors = extractPartialFailureFromError({
-        errors: MOCK_ALL_FAILED_ERRORS
-      });
-
-      const errorMessages = partialFailureErrors.map(e => e.message).join('; ');
-      assert.ok(errorMessages.includes('not found'));
-      assert.ok(errorMessages.includes('Invalid'));
-    });
+  test('handles dry_run=true with empty mutate_operation_responses and no errors', () => {
+    const res = processMutateResponse({ mutate_operation_responses: [], partial_failure_error: null }, 2, true);
+    assert.equal(res.successCount, 2);
+    assert.equal(res.failCount, 0);
   });
 
-  describe('Partial failure from response body', () => {
+  test('handles dry_run=true with partial failure errors grouped by operation index', () => {
+    const response = {
+      mutate_operation_responses: [],
+      partial_failure_error: {
+        errors: [
+          { message: 'Err 1', location: { field_path_elements: [{ index: 1 }] } },
+          { message: 'Err 2', location: { field_path_elements: [{ index: 1 }] } },
+        ],
+      },
+    };
+    const res = processMutateResponse(response, 3, true);
+    assert.equal(res.successCount, 2);
+    assert.equal(res.failCount, 1);
+  });
+});
 
-    test('extracts errors from partial_failure_error field', () => {
-      const response = {
+describe('mutate tool', () => {
+  test('never reports success when customer.mutateResources throws (even with partial_failure=true and fewer errors than ops)', async () => {
+    const thrownGoogleAdsFailure = {
+      errors: [
+        {
+          error_code: { request_error: 'RESOURCE_NAME_MALFORMED' },
+          message: 'Resource name is malformed.',
+          location: { field_path_elements: [{ field_name: 'mutate_operations', index: 0 }] },
+        },
+      ],
+      request_id: 'req-failed-rpc',
+    };
+
+    const mockGetCustomerClient = () => ({
+      mutateResources: async () => {
+        throw thrownGoogleAdsFailure;
+      },
+    });
+
+    const result = await mutate(
+      {
+        customer_id: '1234567890',
+        partial_failure: true,
+        dry_run: false,
+        operations: [
+          { entity: 'campaign', operation: 'update', resource: { resource_name: 'customers/1234567890/campaigns/1', status: 'PAUSED' } },
+          { entity: 'campaign', operation: 'update', resource: { resource_name: 'customers/1234567890/campaigns/2', status: 'PAUSED' } },
+        ],
+      },
+      { getCustomerClient: mockGetCustomerClient }
+    );
+
+    assert.equal(result.isError, true);
+    const body = JSON.parse(result.content[0].text);
+    assert.equal(body.success, false);
+    assert.match(body.error.message, /Resource name is malformed/);
+    assert.equal(body.error.request_id, 'req-failed-rpc');
+    assert.equal(body.error.details.length, 1);
+  });
+
+  test('reports accurate partial success from normal API response', async () => {
+    const mockGetCustomerClient = () => ({
+      mutateResources: async () => ({
         mutate_operation_responses: [
-          { campaign_result: { resource_name: 'test' }, response: 'campaign_result' }
+          { campaign_result: { resource_name: 'customers/1234567890/campaigns/1' }, response: 'campaign_result' },
+          {},
         ],
         partial_failure_error: {
-          errors: [{
-            message: 'Second operation failed',
-            error_code: { mutate_error: 'ERROR' },
-            location: { field_path_elements: [{ index: 1 }] }
-          }]
-        }
-      };
-
-      const operations = [{}, {}];
-      const { successCount, failCount, partialFailureErrors } = processMutationResponse(
-        response, operations
-      );
-
-      assert.strictEqual(successCount, 1);
-      assert.strictEqual(failCount, 1);
-      assert.strictEqual(partialFailureErrors[0].operation_index, 1);
+          errors: [
+            {
+              error_code: { mutate_error: 'RESOURCE_NOT_FOUND' },
+              message: 'Resource was not found.',
+              location: { field_path_elements: [{ field_name: 'mutate_operations', index: 1 }] },
+            },
+          ],
+        },
+      }),
     });
+
+    const result = await mutate(
+      {
+        customer_id: '123-456-7890',
+        partial_failure: true,
+        dry_run: false,
+        operations: [
+          { entity: 'campaign', operation: 'update', resource: { resource_name: 'customers/1234567890/campaigns/1', status: 'PAUSED' } },
+          { entity: 'campaign', operation: 'update', resource: { resource_name: 'customers/1234567890/campaigns/2', status: 'PAUSED' } },
+        ],
+      },
+      { getCustomerClient: mockGetCustomerClient }
+    );
+
+    assert.equal(result.isError, undefined);
+    const body = JSON.parse(result.content[0].text);
+    assert.equal(body.success, true);
+    assert.equal(body.metadata.success_count, 1);
+    assert.equal(body.metadata.failure_count, 1);
+    assert.equal(body.metadata.errors.length, 1);
+    assert.equal(body.metadata.errors[0].operation_index, 1);
+    assert.equal(body.data[0].resource_name, 'customers/1234567890/campaigns/1');
+    assert.equal(body.data[1].resource_name, null);
   });
 
-  describe('Success count calculation', () => {
-
-    test('success = total - failures for single operation', () => {
-      const operations = [{}];
-      const { successCount, failCount } = processMutationResponse(
-        { mutate_operation_responses: [], partial_failure_error: null },
-        operations
-      );
-
-      assert.strictEqual(successCount, 1);
-      assert.strictEqual(failCount, 0);
-    });
-
-    test('success = total - failures for multiple operations', () => {
-      const operations = [{}, {}, {}, {}]; // 4 operations
-      const partialFailureErrors = [
-        { message: 'error1', operation_index: 1 },
-        { message: 'error2', operation_index: 3 }
-      ];
-
-      const { successCount, failCount } = processMutationResponse(
-        { mutate_operation_responses: [], partial_failure_error: null },
-        operations,
-        partialFailureErrors
-      );
-
-      assert.strictEqual(successCount, 2);
-      assert.strictEqual(failCount, 2);
-    });
-
-    test('zero success when all fail', () => {
-      const operations = [{}, {}];
-      const partialFailureErrors = [
-        { message: 'error1', operation_index: 0 },
-        { message: 'error2', operation_index: 1 }
-      ];
-
-      const { successCount, failCount } = processMutationResponse(
-        { mutate_operation_responses: [], partial_failure_error: null },
-        operations,
-        partialFailureErrors
-      );
-
-      assert.strictEqual(successCount, 0);
-      assert.strictEqual(failCount, 2);
-    });
-  });
-
-  describe('Message generation', () => {
-
-    test('generates correct dry_run success message', () => {
-      const dry_run = true;
-      const failCount = 0;
-
-      const message = dry_run
-        ? (failCount > 0
-          ? `Validation completed with ${failCount} error(s) - no changes made`
-          : 'Validation successful - no changes made')
-        : (failCount > 0
-          ? `Mutations completed: X succeeded, ${failCount} failed`
-          : 'Mutations applied successfully');
-
-      assert.ok(message.includes('Validation successful'));
-      assert.ok(message.includes('no changes made'));
-    });
-
-    test('generates correct dry_run with errors message', () => {
-      const dry_run = true;
-      const failCount = 2;
-
-      const message = dry_run
-        ? (failCount > 0
-          ? `Validation completed with ${failCount} error(s) - no changes made`
-          : 'Validation successful - no changes made')
-        : 'N/A';
-
-      assert.ok(message.includes('2 error(s)'));
-      assert.ok(message.includes('no changes made'));
-    });
-
-    test('generates correct mutation success message', () => {
-      const dry_run = false;
-      const failCount = 0;
-
-      const message = !dry_run && failCount === 0
-        ? 'Mutations applied successfully'
-        : 'N/A';
-
-      assert.strictEqual(message, 'Mutations applied successfully');
-    });
-
-    test('generates correct partial failure message', () => {
-      const dry_run = false;
-      const successCount = 3;
-      const failCount = 2;
-
-      const message = !dry_run && failCount > 0
-        ? `Mutations completed: ${successCount} succeeded, ${failCount} failed`
-        : 'N/A';
-
-      assert.ok(message.includes('3 succeeded'));
-      assert.ok(message.includes('2 failed'));
-    });
+  test('returns isError tool result when operations array is empty', async () => {
+    const result = await mutate({ customer_id: '1234567890', operations: [] });
+    assert.equal(result.isError, true);
+    const body = JSON.parse(result.content[0].text);
+    assert.match(body.error.message, /operations array is required/);
   });
 });

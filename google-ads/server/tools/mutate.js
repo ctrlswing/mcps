@@ -4,17 +4,125 @@ import { normalizeOperations } from '../utils/operation-transform.js';
 import { getCustomerId } from '../utils/validation.js';
 
 /**
+ * Extract resource_name from a single Google Ads MutateOperationResponse item.
+ * @param {Object} item
+ * @returns {string|null}
+ */
+export function extractResultResourceName(item) {
+  if (!item || typeof item !== 'object') {
+    return null;
+  }
+  if (item.response && item[item.response]?.resource_name) {
+    return item[item.response].resource_name;
+  }
+  if (typeof item.resource_name === 'string' && item.resource_name) {
+    return item.resource_name;
+  }
+  for (const [key, value] of Object.entries(item)) {
+    if (
+      key.endsWith('_result') &&
+      value &&
+      typeof value === 'object' &&
+      typeof value.resource_name === 'string' &&
+      value.resource_name
+    ) {
+      return value.resource_name;
+    }
+  }
+  return null;
+}
+
+/**
+ * Extract normalized error entries from response.partial_failure_error.
+ * @param {Object|null|undefined} partialFailureError
+ * @returns {Array<Object>}
+ */
+export function extractPartialFailureErrors(partialFailureError) {
+  if (!partialFailureError) {
+    return [];
+  }
+
+  const errorDetails = partialFailureError.errors
+    || partialFailureError.details
+    || [];
+
+  return errorDetails.map(error => {
+    const fieldPath = error.location?.field_path_elements?.map(e => e.field_name).join('.') || null;
+    return {
+      message: error.message || error.error_message || JSON.stringify(error),
+      error_code: error.error_code || error.code,
+      operation_index: error.location?.field_path_elements?.[0]?.index ?? -1,
+      field_path: fieldPath,
+      trigger: error.trigger?.string_value || null,
+    };
+  });
+}
+
+/**
+ * Process a GoogleAdsService.Mutate response into extracted results and accurate counts.
+ * For real executions (dry_run=false), success_count is counted directly from the
+ * populated per-operation results rather than operations.length - errorCount.
+ *
+ * @param {Object} response
+ * @param {number} operationCount
+ * @param {boolean} dryRun
+ * @returns {{ extractedResults: Array, partialFailureErrors: Array, successCount: number, failCount: number }}
+ */
+export function processMutateResponse(response, operationCount, dryRun) {
+  const results = response?.mutate_operation_responses || [];
+  const partialFailureErrors = extractPartialFailureErrors(response?.partial_failure_error);
+
+  const extractedResults = results.map(r => ({
+    resource_name: extractResultResourceName(r),
+  }));
+
+  let successCount;
+  let failCount;
+
+  if (dryRun) {
+    // validate_only=true returns an empty mutate_operation_responses array.
+    if (partialFailureErrors.length === 0) {
+      successCount = operationCount;
+      failCount = 0;
+    } else {
+      const failedIndices = new Set(
+        partialFailureErrors
+          .map(e => e.operation_index)
+          .filter(idx => typeof idx === 'number' && idx >= 0 && idx < operationCount)
+      );
+      failCount = failedIndices.size > 0
+        ? failedIndices.size
+        : Math.min(partialFailureErrors.length, operationCount);
+      successCount = Math.max(0, operationCount - failCount);
+    }
+  } else {
+    // Count successes from actual per-operation results (non-empty resource_name).
+    successCount = extractedResults.filter(r => Boolean(r.resource_name)).length;
+    failCount = Math.max(0, operationCount - successCount);
+  }
+
+  return {
+    extractedResults,
+    partialFailureErrors,
+    successCount,
+    failCount,
+  };
+}
+
+/**
  * Execute mutation operations using GoogleAdsService.Mutate
  * Supports any write operation with dry_run validation
  *
  * @param {Object} params - Mutation parameters
- * @param {string} params.customer_id - Google Ads customer ID (optional, uses env default)
+ * @param {string} [params.customer_id] - Google Ads customer ID (optional, uses env default)
+ * @param {string} [params.login_customer_id] - Optional MCC login customer ID
  * @param {Array} params.operations - Array of mutation operation objects
- * @param {boolean} params.partial_failure - Enable partial failure mode (default: true)
- * @param {boolean} params.dry_run - Validate only, don't execute (default: true)
+ * @param {boolean} [params.partial_failure=true] - Enable partial failure mode
+ * @param {boolean} [params.dry_run=true] - Validate only, don't execute
+ * @param {Object} [_deps] - Optional dependency overrides for testing
  * @returns {Promise<Object>} Mutation results
  */
-export async function mutate(params) {
+export async function mutate(params = {}, _deps = {}) {
   const {
     login_customer_id,
     operations,
@@ -22,7 +130,6 @@ export async function mutate(params) {
     dry_run = true
   } = params;
 
-  // Validate required parameters
   let customer_id;
   try {
     customer_id = getCustomerId(params);
@@ -34,16 +141,10 @@ export async function mutate(params) {
     return formatError(new Error('operations array is required and must contain at least one operation'));
   }
 
-  const customer = getCustomerClient(customer_id, login_customer_id);
-  let response;
-  let partialFailureErrors = [];
-
-  // Transform operations to Opteo library format if needed
   let normalizedOps;
   try {
     const result = normalizeOperations(operations);
     normalizedOps = result.operations;
-    // Log transformation warnings for debugging
     if (result.warnings.length > 0) {
       console.error('Operation format transformations:', result.warnings);
     }
@@ -51,84 +152,30 @@ export async function mutate(params) {
     return formatError(transformError);
   }
 
+  let response;
   try {
-    // Execute mutation with validation options
+    const resolveCustomer = _deps.getCustomerClient || getCustomerClient;
+    const customer = resolveCustomer(customer_id, login_customer_id);
     response = await customer.mutateResources(normalizedOps, {
-      partial_failure: partial_failure,
+      partial_failure,
       validate_only: dry_run
     });
   } catch (error) {
-    // The Opteo library throws exceptions with error.errors array for partial failures
-    // Extract failure details if available
-    if (partial_failure && error.errors && Array.isArray(error.errors)) {
-      for (const err of error.errors) {
-        const opIndex = err.location?.field_path_elements?.[0]?.index ?? -1;
-        // Extract full field path for debugging (e.g., "operations.create.campaign_bidding_strategy")
-        const fieldPath = err.location?.field_path_elements?.map(e => e.field_name).join('.') || null;
-        partialFailureErrors.push({
-          message: err.message || JSON.stringify(err.error_code),
-          error_code: err.error_code,
-          operation_index: opIndex,
-          field_path: fieldPath,
-          trigger: err.trigger?.string_value || null
-        });
-      }
-
-      // If not all operations failed, treat as partial success
-      if (partialFailureErrors.length < operations.length) {
-        response = { mutate_operation_responses: [], partial_failure_error: null };
-      } else {
-        // All operations failed
-        const errorMessages = partialFailureErrors.map(e => e.message).join('; ');
-        return formatError(new Error(`All operations failed: ${errorMessages}`));
-      }
-    } else {
-      // Not a partial failure - re-throw as regular error
-      return formatError(error);
-    }
+    // A thrown exception means the entire RPC failed — zero operations succeeded.
+    return formatError(error);
   }
 
-  // Extract results from response
-  const results = response.mutate_operation_responses || [];
+  const {
+    extractedResults,
+    partialFailureErrors,
+    successCount,
+    failCount,
+  } = processMutateResponse(response, operations.length, dry_run);
 
-  // Check for partial failure errors in response body (alternative structure)
-  if (response.partial_failure_error) {
-    const errorDetails = response.partial_failure_error.errors
-      || response.partial_failure_error.details
-      || [];
-
-    for (const error of errorDetails) {
-      const fieldPath = error.location?.field_path_elements?.map(e => e.field_name).join('.') || null;
-      partialFailureErrors.push({
-        message: error.message || error.error_message || JSON.stringify(error),
-        error_code: error.error_code || error.code,
-        operation_index: error.location?.field_path_elements?.[0]?.index ?? -1,
-        field_path: fieldPath,
-        trigger: error.trigger?.string_value || null
-      });
-    }
-  }
-
-  // Calculate success/failure counts
-  const failCount = partialFailureErrors.length;
-  const successCount = operations.length - failCount;
-
-  // Extract resource names from nested result structure
-  // Results come as: { campaign_result: { resource_name: "..." }, response: "campaign_result" }
-  const extractedResults = results.map(r => {
-    // Find the result field (campaign_result, ad_group_result, etc.)
-    const resultKey = r?.response;
-    const resultData = resultKey ? r[resultKey] : r;
-    return {
-      resource_name: resultData?.resource_name || null
-    };
-  });
-
-  // Build appropriate message
   let message;
   if (dry_run) {
     message = failCount > 0
-      ? `Validation completed with ${failCount} error(s) - no changes made`
+      ? `Validation completed with ${failCount} failed operation(s) (${partialFailureErrors.length} error(s)) - no changes made`
       : 'Validation successful - no changes made';
   } else {
     message = failCount > 0

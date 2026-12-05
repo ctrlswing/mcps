@@ -1,15 +1,154 @@
-import { McpError, ErrorCode } from '@modelcontextprotocol/sdk/types.js';
+/**
+ * Response formatting and credential redaction utilities for MCP tools.
+ */
+
+const SECRET_ENV_VARS = [
+  'GOOGLE_ADS_CLIENT_ID',
+  'GOOGLE_ADS_CLIENT_SECRET',
+  'GOOGLE_ADS_REFRESH_TOKEN',
+  'GOOGLE_ADS_DEVELOPER_TOKEN',
+  'GOOGLE_ADS_MCP_TOKEN_KEY',
+];
 
 /**
- * Format successful tool response
+ * Redact known credentials and token patterns from a string.
+ * @param {string} text
+ * @returns {string}
+ */
+export function redactSecrets(text) {
+  if (typeof text !== 'string' || text.length === 0) {
+    return text;
+  }
+
+  let redacted = text;
+
+  // 1. Exact matches against configured secret env vars (longest first to avoid partial overlap)
+  const envValues = SECRET_ENV_VARS
+    .map(name => process.env[name])
+    .filter(val => typeof val === 'string' && val.length >= 4)
+    .sort((a, b) => b.length - a.length);
+
+  for (const secret of envValues) {
+    if (redacted.includes(secret)) {
+      redacted = redacted.split(secret).join('[REDACTED]');
+    }
+  }
+
+  // 2. Common OAuth / header / query-param credential patterns
+  redacted = redacted
+    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [REDACTED]')
+    .replace(/\bya29\.[A-Za-z0-9._-]+/g, '[REDACTED]')
+    .replace(/\b1\/\/[A-Za-z0-9._-]+/g, '[REDACTED]')
+    .replace(/\bGOCSPX-[A-Za-z0-9._-]+/g, '[REDACTED]')
+    .replace(
+      /(["']?(?:refresh_token|access_token|client_secret|developer[-_]token|authorization)["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,&;}\]]+)/gi,
+      '$1[REDACTED]'
+    );
+
+  return redacted;
+}
+
+/**
+ * Recursively redact string values inside plain objects/arrays.
+ * @param {any} value
+ * @returns {any}
+ */
+function redactDeep(value) {
+  if (typeof value === 'string') {
+    return redactSecrets(value);
+  }
+  if (Array.isArray(value)) {
+    return value.map(redactDeep);
+  }
+  if (value && typeof value === 'object') {
+    const out = {};
+    for (const [k, v] of Object.entries(value)) {
+      out[k] = redactDeep(v);
+    }
+    return out;
+  }
+  return value;
+}
+
+/**
+ * Extract structured error items from Google Ads API errors.
+ * @param {any} error
+ * @returns {Array<Object>}
+ */
+export function extractGoogleAdsErrorDetails(error) {
+  if (!error || typeof error !== 'object') {
+    return [];
+  }
+
+  const rawItems = [];
+
+  if (Array.isArray(error.errors)) {
+    rawItems.push(...error.errors);
+  } else if (Array.isArray(error.failures)) {
+    for (const f of error.failures) {
+      if (Array.isArray(f?.errors)) {
+        rawItems.push(...f.errors);
+      } else {
+        rawItems.push(f);
+      }
+    }
+  } else if (Array.isArray(error.cause?.details)) {
+    for (const detail of error.cause.details) {
+      if (Array.isArray(detail?.errors)) {
+        rawItems.push(...detail.errors);
+      }
+    }
+  }
+
+  return rawItems.map(item => {
+    if (typeof item === 'string') {
+      return { message: redactSecrets(item) };
+    }
+
+    const fieldPathElements = item?.location?.field_path_elements;
+    const fieldPath = Array.isArray(fieldPathElements) && fieldPathElements.length > 0
+      ? fieldPathElements.map(e => (e.index !== undefined && e.index !== null ? `${e.field_name}[${e.index}]` : e.field_name)).join('.')
+      : undefined;
+    const operationIndex = fieldPathElements?.[0]?.index;
+
+    const trigger = item?.trigger?.string_value
+      ?? item?.trigger?.int64_value
+      ?? item?.trigger?.double_value
+      ?? item?.trigger?.boolean_value
+      ?? (typeof item?.trigger === 'string' ? item.trigger : undefined);
+
+    const entry = {
+      message: redactSecrets(item?.message || item?.error_message || JSON.stringify(item?.error_code || item)),
+    };
+
+    if (item?.error_code !== undefined) {
+      entry.error_code = redactDeep(item.error_code);
+    }
+    if (operationIndex !== undefined && operationIndex !== null) {
+      entry.operation_index = operationIndex;
+    }
+    if (fieldPath) {
+      entry.field_path = redactSecrets(fieldPath);
+    }
+    if (trigger !== undefined && trigger !== null) {
+      entry.trigger = typeof trigger === 'string' ? redactSecrets(trigger) : trigger;
+    }
+
+    return entry;
+  });
+}
+
+/**
+ * Format successful tool response as compact JSON.
  * @param {Object} options
  * @param {string} options.summary - Human-readable summary
- * @param {Array} options.data - Result data
+ * @param {any} options.data - Result data
  * @param {Object} [options.metadata] - Additional metadata
+ * @param {Object} [options.structuredContent] - Optional MCP structuredContent payload
  * @returns {Object} MCP-formatted response
  */
-export function formatSuccess({ summary, data, metadata = {} }) {
-  return {
+export function formatSuccess({ summary, data, metadata = {}, structuredContent }) {
+  const response = {
     content: [{
       type: 'text',
       text: JSON.stringify({
@@ -21,118 +160,83 @@ export function formatSuccess({ summary, data, metadata = {} }) {
           warnings: [],
           ...metadata
         }
-      }, null, 2)
+      })
     }]
   };
+
+  if (structuredContent !== undefined) {
+    response.structuredContent = structuredContent;
+  }
+
+  return response;
 }
 
 /**
- * Format and throw error as MCP error
- * @param {Error} error - Original error
- * @throws {McpError} Always throws
+ * Format an error as an MCP tool result (`isError: true`) preserving Google's
+ * real error details with credentials redacted.
+ * @param {any} error - Original error
+ * @returns {Object} MCP tool error response
  */
 export function formatError(error) {
-  // Extract error message - handle various error object structures
-  let message = '';
+  const details = extractGoogleAdsErrorDetails(error);
 
+  let message = '';
   if (typeof error === 'string') {
     message = error;
-  } else if (error?.message) {
+  } else if (typeof error?.message === 'string' && error.message) {
     message = error.message;
-  } else if (error?.details && typeof error.details === 'string') {
+  } else if (details.length > 0) {
+    message = details.map(d => d.message).filter(Boolean).join('; ');
+  } else if (typeof error?.details === 'string' && error.details) {
     message = error.details;
-  } else if (error?.failures && Array.isArray(error.failures)) {
-    // Google Ads API error structure: extract failure messages
-    const failures = error.failures.map(f => {
-      if (typeof f === 'string') return f;
-      if (f?.message) return f.message;
-      if (f?.error_message) return f.error_message;
-      if (f?.errors) {
-        return f.errors.map(e => e?.message || e?.error_message || JSON.stringify(e)).join('; ');
-      }
-      return JSON.stringify(f);
-    }).filter(Boolean).join('; ');
-    message = failures || 'Google Ads API error (see failures array)';
-  } else if (error?.errors && Array.isArray(error.errors)) {
-    // Alternative Google Ads error structure
-    const errors = error.errors.map(e => {
-      if (typeof e === 'string') return e;
-      if (e?.message) return e.message;
-      if (e?.error_message) return e.error_message;
-      return JSON.stringify(e);
-    }).filter(Boolean).join('; ');
-    message = errors || 'Google Ads API error (see errors array)';
-  } else if (error?.toString && typeof error.toString === 'function') {
-    // Try toString() method
+  } else if (typeof error?.toString === 'function') {
     const str = error.toString();
     if (str && str !== '[object Object]') {
       message = str;
     }
   }
 
-  // If still no message, try to serialize the error object
-  if (!message) {
+  if (!message || message === '{}' || message === '[object Object]') {
     try {
-      const errorProps = Object.getOwnPropertyNames(error);
-      const errorObj = {};
-      errorProps.forEach(prop => {
-        try {
-          // Handle circular references and complex objects
-          const value = error[prop];
-          if (value !== null && typeof value === 'object') {
-            if (Array.isArray(value)) {
-              errorObj[prop] = value.map(v =>
-                typeof v === 'object' ? JSON.stringify(v) : v
-              );
-            } else {
-              errorObj[prop] = JSON.stringify(value);
-            }
-          } else {
-            errorObj[prop] = value;
-          }
-        } catch (propError) {
-          errorObj[prop] = `[Could not serialize: ${propError.message}]`;
-        }
-      });
-      const serialized = JSON.stringify(errorObj, null, 2);
+      const serialized = JSON.stringify(error);
       if (serialized && serialized !== '{}') {
         message = serialized;
       }
-    } catch (e) {
-      // Serialization failed, continue with empty message
+    } catch {
+      // Ignore circular serialization failures
     }
   }
 
-  // If message is still empty, use a fallback
-  if (!message || message === '{}' || message === '[object Object]') {
-    message = `Unknown error type: ${error?.constructor?.name || typeof error} - check server logs for details`;
+  if (!message) {
+    message = `Unknown error (${error?.constructor?.name || typeof error})`;
   }
 
-  // Map to appropriate MCP error codes
-  if (message.includes('required') || message.includes('Invalid')) {
-    throw new McpError(ErrorCode.InvalidParams, message);
-  }
+  // If error.details is a distinct string from message (e.g. gRPC details), preserve it
+  const grpcDetails = typeof error?.details === 'string' && error.details && error.details !== message
+    ? redactSecrets(error.details)
+    : undefined;
 
-  if (message.includes('RATE_LIMIT') || message.includes('quota')) {
-    throw new McpError(
-      ErrorCode.InternalError,
-      'Google Ads API rate limit exceeded. Please try again in a few moments.'
-    );
-  }
+  const requestId = error?.request_id || error?.cause?.request_id;
+  const code = error?.code ?? error?.cause?.code;
+  const status = error?.cause?.status ?? error?.response?.status;
 
-  if (message.includes('AUTHENTICATION') || message.includes('credentials') || message.includes('auth')) {
-    throw new McpError(
-      ErrorCode.InternalError,
-      'Authentication failed. Please check your Google Ads credentials.'
-    );
-  }
+  const errorPayload = {
+    message: redactSecrets(message),
+    ...(grpcDetails ? { detail: grpcDetails } : {}),
+    ...(code !== undefined && code !== null ? { code: typeof code === 'string' ? redactSecrets(code) : code } : {}),
+    ...(status !== undefined && status !== null ? { status } : {}),
+    ...(requestId ? { request_id: redactSecrets(String(requestId)) } : {}),
+    ...(details.length > 0 ? { details } : {}),
+  };
 
-  // Generic error - include all available details
-  const errorName = error?.name && error.name !== 'Error' ? `${error.name}: ` : '';
-  const errorCode = error?.code ? ` (code: ${error.code})` : '';
-
-  throw new McpError(
-    ErrorCode.InternalError,
-    `${errorName}${message}${errorCode}`
-  );
+  return {
+    isError: true,
+    content: [{
+      type: 'text',
+      text: JSON.stringify({
+        success: false,
+        error: errorPayload,
+      })
+    }]
+  };
 }

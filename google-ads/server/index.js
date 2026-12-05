@@ -16,10 +16,11 @@ import {
 import { validateEnvironment } from './auth.js';
 
 // Import tools
-import { getTools } from './tools/definitions.js';
+import { getTools, SERVER_INSTRUCTIONS } from './tools/definitions.js';
 import { listAccounts } from './tools/list-accounts.js';
 import { runGaqlQuery } from './tools/gaql-query.js';
 import { mutate } from './tools/mutate.js';
+import { formatError, redactSecrets } from './utils/response-format.js';
 
 // Import resources
 import { getResourcesList, readResource } from './resources/index.js';
@@ -47,11 +48,49 @@ export function installStdioLoggingGuard(targetConsole = console) {
 }
 
 /**
+ * Dispatch a tool call and always return an MCP CallToolResult (with isError: true on failure).
+ * @param {string} name
+ * @param {Object} params
+ * @param {{ readOnly?: boolean, handlers?: Object }} [options]
+ * @returns {Promise<Object>}
+ */
+export async function handleToolCall(name, params = {}, options = {}) {
+  const { readOnly = false, handlers = {} } = options;
+  const dispatch = {
+    list_accounts: handlers.list_accounts || listAccounts,
+    query: handlers.query || runGaqlQuery,
+    mutate: handlers.mutate || mutate,
+  };
+
+  try {
+    switch (name) {
+      case 'list_accounts':
+        return await dispatch.list_accounts(params);
+
+      case 'query':
+        return await dispatch.query(params);
+
+      case 'mutate':
+        if (readOnly) {
+          return formatError(new Error('Mutate is disabled in read-only mode (GOOGLE_ADS_READ_ONLY=true)'));
+        }
+        return await dispatch.mutate(params);
+
+      default:
+        return formatError(new Error(`Unknown tool: ${name}`));
+    }
+  } catch (error) {
+    console.error(`Tool error (${name}):`, redactSecrets(error?.message || String(error)));
+    return formatError(error);
+  }
+}
+
+/**
  * Create and configure an MCP Server instance.
- * @param {{ readOnly?: boolean }} [options]
+ * @param {{ readOnly?: boolean, handlers?: Object }} [options]
  * @returns {Server}
  */
-export function createServer({ readOnly = process.env.GOOGLE_ADS_READ_ONLY === 'true' } = {}) {
+export function createServer({ readOnly = process.env.GOOGLE_ADS_READ_ONLY === 'true', handlers = {} } = {}) {
   const server = new Server(
     {
       name: SERVER_NAME,
@@ -63,6 +102,7 @@ export function createServer({ readOnly = process.env.GOOGLE_ADS_READ_ONLY === '
         prompts: {},
         resources: {},
       },
+      instructions: SERVER_INSTRUCTIONS,
     }
   );
 
@@ -76,26 +116,7 @@ export function createServer({ readOnly = process.env.GOOGLE_ADS_READ_ONLY === '
   // Register call_tool handler
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
     const { name, arguments: params } = request.params;
-
-    try {
-      switch (name) {
-        case 'list_accounts':
-          return await listAccounts(params);
-
-        case 'query':
-          return await runGaqlQuery(params);
-
-        case 'mutate':
-          if (readOnly) throw new Error('Mutate is disabled in read-only mode (GOOGLE_ADS_READ_ONLY=true)');
-          return await mutate(params);
-
-        default:
-          throw new Error(`Unknown tool: ${name}`);
-      }
-    } catch (error) {
-      console.error(`Tool error (${name}):`, error);
-      throw error;
-    }
+    return handleToolCall(name, params, { readOnly, handlers });
   });
 
   // Register list_prompts handler
@@ -110,7 +131,7 @@ export function createServer({ readOnly = process.env.GOOGLE_ADS_READ_ONLY === '
     try {
       return renderPrompt(name, args || {});
     } catch (error) {
-      console.error(`Prompt error (${name}):`, error);
+      console.error(`Prompt error (${name}):`, redactSecrets(error?.message || String(error)));
       throw error;
     }
   });
@@ -127,7 +148,7 @@ export function createServer({ readOnly = process.env.GOOGLE_ADS_READ_ONLY === '
     try {
       return readResource(uri);
     } catch (error) {
-      console.error(`Resource error (${uri}):`, error);
+      console.error(`Resource error (${uri}):`, redactSecrets(error?.message || String(error)));
       throw error;
     }
   });
@@ -168,7 +189,7 @@ async function main() {
 
 if (isMainModule()) {
   main().catch((error) => {
-    console.error('Fatal error:', error);
+    console.error('Fatal error:', redactSecrets(error?.message || String(error)));
     process.exit(1);
   });
 }

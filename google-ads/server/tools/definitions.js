@@ -1,17 +1,28 @@
 /**
- * MCP tool definitions for Google Ads MCP Server
+ * MCP tool definitions and server instructions for Google Ads MCP Server
  */
+
+export const SERVER_INSTRUCTIONS =
+  'Google Ads MCP server. Call list_accounts first to discover 10-digit customer IDs (dashes/spaces accepted). ' +
+  'Use query for GAQL SELECT reports; responses keep raw Google Ads API values (fields ending in _micros plus average_cpc, average_cpm, average_cpv, average_cpe, average_cost, cost_per_conversion, and cost_per_all_conversions are in micros — divide by 1,000,000; conversions_value is in account currency). ' +
+  'Validate writes with dry_run=true before applying mutations.';
 
 export const ALL_TOOLS = [
   {
     name: 'list_accounts',
-    description: 'List all accessible Google Ads accounts under the authenticated user or MCC. Use this first to find account IDs before running other tools.',
+    description: 'List accessible Google Ads accounts under the authenticated user or MCC. Call this first to find 10-digit customer IDs.',
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true,
+    },
     inputSchema: {
       type: 'object',
       properties: {
         login_customer_id: {
           type: 'string',
-          description: 'MCC account ID to authenticate through (overrides GOOGLE_ADS_LOGIN_CUSTOMER_ID env var). Use when accessing accounts under a different MCC than the default.'
+          description: 'MCC account ID to authenticate through (overrides GOOGLE_ADS_LOGIN_CUSTOMER_ID).'
         },
         include_manager_accounts: {
           type: 'boolean',
@@ -23,25 +34,31 @@ export const ALL_TOOLS = [
   },
   {
     name: 'query',
-    description: 'Execute any GAQL SELECT query. Returns clean JSON results. Mutations are blocked - use mutate tool for write operations.',
+    description: 'Execute a GAQL SELECT query and return raw Google Ads API values as compact JSON. Fields in micros (divide by 1,000,000): *_micros fields and metrics.average_cpc, average_cpm, average_cpv, average_cpe, average_cost, cost_per_conversion, cost_per_all_conversions. Value fields like conversions_value are already in account currency.',
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true,
+    },
     inputSchema: {
       type: 'object',
       properties: {
         customer_id: {
           type: 'string',
-          description: 'Google Ads account ID (optional, uses default if not specified)'
+          description: 'Google Ads 10-digit account ID (dashes/spaces allowed; optional if default env var is set)'
         },
         login_customer_id: {
           type: 'string',
-          description: 'MCC account ID to authenticate through (overrides GOOGLE_ADS_LOGIN_CUSTOMER_ID env var). Use when accessing accounts under a different MCC than the default.'
+          description: 'MCC account ID to authenticate through (overrides GOOGLE_ADS_LOGIN_CUSTOMER_ID).'
         },
         query: {
           type: 'string',
-          description: 'Full GAQL query string (SELECT only)'
+          description: 'GAQL SELECT query string'
         },
         limit: {
           type: 'integer',
-          description: 'Maximum rows to return (default: 100, max: 10000)',
+          description: 'Max rows to return if query has no LIMIT (default: 100, max: 10000)',
           default: 100
         }
       },
@@ -50,42 +67,33 @@ export const ALL_TOOLS = [
   },
   {
     name: 'mutate',
-    description: `Execute write operations using GoogleAdsService.Mutate. Default dry_run=true for safety.
+    description: `Execute write operations via GoogleAdsService.Mutate (dry_run=true by default).
 
-Supports two operation formats:
+Formats:
+1. Standard: { "update": { "resource_name": "customers/123/campaigns/456", "status": "PAUSED" } }, { "create": {...} }, { "remove": "customers/123/labels/789" }
+2. Opteo: { "entity": "campaign", "operation": "update", "resource": {...} }
 
-1. Standard Google Ads format (auto-transformed):
-   { "update": { "resource_name": "customers/123/campaigns/456", "status": "PAUSED" } }
-   { "create": { "ad_group": "customers/123/adGroups/456", "keyword": {...} } }
-   { "remove": "customers/123/labels/789" }
-
-2. Opteo library format:
-   { "entity": "campaign", "operation": "update", "resource": { "resource_name": "...", "status": "PAUSED" } }
-
-Entity types are auto-inferred from resource_name patterns for updates/removes.
-
-Asset Uploads:
-For IMAGE assets, use 'image_file_path' with an absolute file path:
-   { "entity": "asset", "operation": "create", "resource": { "name": "My Image", "type": "IMAGE", "image_file_path": "/path/to/image.jpg" } }
-
-- Tool automatically reads, validates, and base64-encodes the file
-- Supported formats: JPEG (.jpg, .jpeg), PNG (.png with valid headers)
-- Maximum file size: 5MB
-- Paths must be absolute (e.g., /Users/name/image.jpg or C:\\Users\\name\\image.jpg)`,
+Campaign creates require explicit contains_eu_political_advertising and a bidding strategy.
+For IMAGE assets, pass absolute 'image_file_path' (JPEG/PNG, max 5MB) to auto-encode base64.`,
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: true,
+      openWorldHint: true,
+    },
     inputSchema: {
       type: 'object',
       properties: {
         customer_id: {
           type: 'string',
-          description: 'Google Ads customer ID (optional, uses default if not specified)'
+          description: 'Google Ads 10-digit customer ID (dashes/spaces allowed; optional if default env var is set)'
         },
         login_customer_id: {
           type: 'string',
-          description: 'MCC account ID to authenticate through (overrides GOOGLE_ADS_LOGIN_CUSTOMER_ID env var). Use when accessing accounts under a different MCC than the default.'
+          description: 'MCC account ID to authenticate through (overrides GOOGLE_ADS_LOGIN_CUSTOMER_ID).'
         },
         operations: {
           type: 'array',
-          description: 'Array of mutation operations. Supports standard format ({ create/update/remove: ... }) or Opteo format ({ entity, operation, resource }).',
+          description: 'Mutation operations in standard ({ create/update/remove }) or Opteo ({ entity, operation, resource }) format.',
           items: {
             type: 'object'
           }
