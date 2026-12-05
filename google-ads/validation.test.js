@@ -1,6 +1,6 @@
 import { test, describe, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert';
-import { getCustomerId, blockMutations } from './server/utils/validation.js';
+import { getCustomerId, normalizeCustomerId, blockMutations } from './server/utils/validation.js';
 
 const originalCustomerId = process.env.GOOGLE_ADS_DEFAULT_CUSTOMER_ID;
 
@@ -31,6 +31,48 @@ describe('getCustomerId', () => {
     assert.throws(
       () => getCustomerId({}),
       /customer_id parameter or GOOGLE_ADS_DEFAULT_CUSTOMER_ID environment variable required/
+    );
+  });
+
+  test('accepts customer_id with dashes and strips them', () => {
+    assert.strictEqual(getCustomerId({ customer_id: '123-456-7890' }), '1234567890');
+  });
+
+  test('accepts customer_id with spaces and strips them', () => {
+    assert.strictEqual(getCustomerId({ customer_id: ' 123 456 7890 ' }), '1234567890');
+  });
+
+  test('accepts GOOGLE_ADS_DEFAULT_CUSTOMER_ID with dashes', () => {
+    process.env.GOOGLE_ADS_DEFAULT_CUSTOMER_ID = '999-888-7777';
+    assert.strictEqual(getCustomerId({}), '9998887777');
+  });
+
+  test('rejects customer_id with fewer than 10 digits', () => {
+    assert.throws(
+      () => getCustomerId({ customer_id: '123456789' }),
+      /Invalid customer_id.*10 digits/
+    );
+  });
+
+  test('rejects customer_id with more than 10 digits', () => {
+    assert.throws(
+      () => getCustomerId({ customer_id: '12345678901' }),
+      /Invalid customer_id.*10 digits/
+    );
+  });
+
+  test('rejects customer_id with letters or invalid punctuation', () => {
+    assert.throws(
+      () => normalizeCustomerId('123-456-789a'),
+      /Invalid customer_id.*10 digits/
+    );
+    assert.throws(
+      () => normalizeCustomerId('123_456_7890'),
+      /Invalid customer_id.*10 digits/
+    );
+    assert.throws(
+      () => normalizeCustomerId(1234567890),
+      /Invalid customer_id.*string/
     );
   });
 });

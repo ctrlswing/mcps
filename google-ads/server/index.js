@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-import { readFileSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import {
@@ -15,6 +16,7 @@ import {
 import { validateEnvironment } from './auth.js';
 
 // Import tools
+import { getTools } from './tools/definitions.js';
 import { listAccounts } from './tools/list-accounts.js';
 import { runGaqlQuery } from './tools/gaql-query.js';
 import { mutate } from './tools/mutate.js';
@@ -31,215 +33,142 @@ const { version: SERVER_VERSION } = JSON.parse(
 );
 const SERVER_NAME = 'google-ads-mcp';
 
-// Validate environment on startup
-const { valid, missing } = validateEnvironment();
-if (!valid) {
-  console.error(`Missing required environment variables: ${missing.join(', ')}`);
-  process.exit(1);
+/**
+ * Redirect stdout console methods to stderr so library logging
+ * (e.g. google-ads-api's console.log in listAccessibleCustomers)
+ * can never corrupt the stdio MCP JSON-RPC stream.
+ * @param {Console} [targetConsole=console]
+ */
+export function installStdioLoggingGuard(targetConsole = console) {
+  const toStderr = (...args) => targetConsole.error(...args);
+  targetConsole.log = toStderr;
+  targetConsole.info = toStderr;
+  targetConsole.debug = toStderr;
 }
 
-// Create MCP server
-const server = new Server(
-  {
-    name: SERVER_NAME,
-    version: SERVER_VERSION,
-  },
-  {
-    capabilities: {
-      tools: {},
-      prompts: {},
-      resources: {},
+/**
+ * Create and configure an MCP Server instance.
+ * @param {{ readOnly?: boolean }} [options]
+ * @returns {Server}
+ */
+export function createServer({ readOnly = process.env.GOOGLE_ADS_READ_ONLY === 'true' } = {}) {
+  const server = new Server(
+    {
+      name: SERVER_NAME,
+      version: SERVER_VERSION,
     },
-  }
-);
+    {
+      capabilities: {
+        tools: {},
+        prompts: {},
+        resources: {},
+      },
+    }
+  );
 
-// Read-only mode: set GOOGLE_ADS_READ_ONLY=true to disable mutate tool
-const READ_ONLY = process.env.GOOGLE_ADS_READ_ONLY === 'true';
+  const tools = getTools({ readOnly });
 
-// Tool definitions
-const ALL_TOOLS = [
-  {
-    name: 'list_accounts',
-    description: 'List all accessible Google Ads accounts under the authenticated user or MCC. Use this first to find account IDs before running other tools.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        login_customer_id: {
-          type: 'string',
-          description: 'MCC account ID to authenticate through (overrides GOOGLE_ADS_LOGIN_CUSTOMER_ID env var). Use when accessing accounts under a different MCC than the default.'
-        },
-        include_manager_accounts: {
-          type: 'boolean',
-          description: 'Include manager (MCC) accounts in results',
-          default: false
-        }
+  // Register list_tools handler
+  server.setRequestHandler(ListToolsRequestSchema, async () => {
+    return { tools };
+  });
+
+  // Register call_tool handler
+  server.setRequestHandler(CallToolRequestSchema, async (request) => {
+    const { name, arguments: params } = request.params;
+
+    try {
+      switch (name) {
+        case 'list_accounts':
+          return await listAccounts(params);
+
+        case 'query':
+          return await runGaqlQuery(params);
+
+        case 'mutate':
+          if (readOnly) throw new Error('Mutate is disabled in read-only mode (GOOGLE_ADS_READ_ONLY=true)');
+          return await mutate(params);
+
+        default:
+          throw new Error(`Unknown tool: ${name}`);
       }
+    } catch (error) {
+      console.error(`Tool error (${name}):`, error);
+      throw error;
     }
-  },
-  {
-    name: 'query',
-    description: 'Execute any GAQL SELECT query. Returns clean JSON results. Mutations are blocked - use mutate tool for write operations.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        customer_id: {
-          type: 'string',
-          description: 'Google Ads account ID (optional, uses default if not specified)'
-        },
-        login_customer_id: {
-          type: 'string',
-          description: 'MCC account ID to authenticate through (overrides GOOGLE_ADS_LOGIN_CUSTOMER_ID env var). Use when accessing accounts under a different MCC than the default.'
-        },
-        query: {
-          type: 'string',
-          description: 'Full GAQL query string (SELECT only)'
-        },
-        limit: {
-          type: 'integer',
-          description: 'Maximum rows to return (default: 100, max: 10000)',
-          default: 100
-        }
-      },
-      required: ['query']
+  });
+
+  // Register list_prompts handler
+  server.setRequestHandler(ListPromptsRequestSchema, async () => {
+    return { prompts: getPromptsList() };
+  });
+
+  // Register get_prompt handler
+  server.setRequestHandler(GetPromptRequestSchema, async (request) => {
+    const { name, arguments: args } = request.params;
+
+    try {
+      return renderPrompt(name, args || {});
+    } catch (error) {
+      console.error(`Prompt error (${name}):`, error);
+      throw error;
     }
-  },
-  {
-    name: 'mutate',
-    description: `Execute write operations using GoogleAdsService.Mutate. Default dry_run=true for safety.
+  });
 
-Supports two operation formats:
+  // Register list_resources handler
+  server.setRequestHandler(ListResourcesRequestSchema, async () => {
+    return { resources: getResourcesList() };
+  });
 
-1. Standard Google Ads format (auto-transformed):
-   { "update": { "resource_name": "customers/123/campaigns/456", "status": "PAUSED" } }
-   { "create": { "ad_group": "customers/123/adGroups/456", "keyword": {...} } }
-   { "remove": "customers/123/labels/789" }
+  // Register read_resource handler
+  server.setRequestHandler(ReadResourceRequestSchema, async (request) => {
+    const { uri } = request.params;
 
-2. Opteo library format:
-   { "entity": "campaign", "operation": "update", "resource": { "resource_name": "...", "status": "PAUSED" } }
-
-Entity types are auto-inferred from resource_name patterns for updates/removes.
-
-Asset Uploads:
-For IMAGE assets, use 'image_file_path' with an absolute file path:
-   { "entity": "asset", "operation": "create", "resource": { "name": "My Image", "type": "IMAGE", "image_file_path": "/path/to/image.jpg" } }
-
-- Tool automatically reads, validates, and base64-encodes the file
-- Supported formats: JPEG (.jpg, .jpeg), PNG (.png with valid headers)
-- Maximum file size: 5MB
-- Paths must be absolute (e.g., /Users/name/image.jpg or C:\\Users\\name\\image.jpg)`,
-    inputSchema: {
-      type: 'object',
-      properties: {
-        customer_id: {
-          type: 'string',
-          description: 'Google Ads customer ID (optional, uses default if not specified)'
-        },
-        login_customer_id: {
-          type: 'string',
-          description: 'MCC account ID to authenticate through (overrides GOOGLE_ADS_LOGIN_CUSTOMER_ID env var). Use when accessing accounts under a different MCC than the default.'
-        },
-        operations: {
-          type: 'array',
-          description: 'Array of mutation operations. Supports standard format ({ create/update/remove: ... }) or Opteo format ({ entity, operation, resource }).',
-          items: {
-            type: 'object'
-          }
-        },
-        partial_failure: {
-          type: 'boolean',
-          description: 'Enable partial failure mode (default: true)',
-          default: true
-        },
-        dry_run: {
-          type: 'boolean',
-          description: 'Validate only, do not execute (default: true)',
-          default: true
-        }
-      },
-      required: ['operations']
+    try {
+      return readResource(uri);
+    } catch (error) {
+      console.error(`Resource error (${uri}):`, error);
+      throw error;
     }
-  }
-];
+  });
 
-const TOOLS = READ_ONLY ? ALL_TOOLS.filter(t => t.name !== 'mutate') : ALL_TOOLS;
-
-if (READ_ONLY) {
-  console.error('Read-only mode enabled — mutate tool disabled');
+  return server;
 }
 
-// Register list_tools handler
-server.setRequestHandler(ListToolsRequestSchema, async () => {
-  return { tools: TOOLS };
-});
-
-// Register call_tool handler
-server.setRequestHandler(CallToolRequestSchema, async (request) => {
-  const { name, arguments: params } = request.params;
-
+function isMainModule() {
+  if (!process.argv[1]) return false;
   try {
-    switch (name) {
-      case 'list_accounts':
-        return await listAccounts(params);
-
-      case 'query':
-        return await runGaqlQuery(params);
-
-      case 'mutate':
-        if (READ_ONLY) throw new Error('Mutate is disabled in read-only mode (GOOGLE_ADS_READ_ONLY=true)');
-        return await mutate(params);
-
-      default:
-        throw new Error(`Unknown tool: ${name}`);
-    }
-  } catch (error) {
-    console.error(`Tool error (${name}):`, error);
-    throw error;
+    return realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1]);
+  } catch {
+    return fileURLToPath(import.meta.url) === process.argv[1];
   }
-});
+}
 
-// Register list_prompts handler
-server.setRequestHandler(ListPromptsRequestSchema, async () => {
-  return { prompts: getPromptsList() };
-});
-
-// Register get_prompt handler
-server.setRequestHandler(GetPromptRequestSchema, async (request) => {
-  const { name, arguments: args } = request.params;
-
-  try {
-    return renderPrompt(name, args || {});
-  } catch (error) {
-    console.error(`Prompt error (${name}):`, error);
-    throw error;
-  }
-});
-
-// Register list_resources handler
-server.setRequestHandler(ListResourcesRequestSchema, async () => {
-  return { resources: getResourcesList() };
-});
-
-// Register read_resource handler
-server.setRequestHandler(ReadResourceRequestSchema, async (request) => {
-  const { uri } = request.params;
-
-  try {
-    return readResource(uri);
-  } catch (error) {
-    console.error(`Resource error (${uri}):`, error);
-    throw error;
-  }
-});
-
-// Start server
+// Start server when executed directly
 async function main() {
+  installStdioLoggingGuard();
+
+  const { valid, missing } = validateEnvironment();
+  if (!valid) {
+    console.error(`Missing required environment variables: ${missing.join(', ')}`);
+    process.exit(1);
+  }
+
+  const readOnly = process.env.GOOGLE_ADS_READ_ONLY === 'true';
+  if (readOnly) {
+    console.error('Read-only mode enabled — mutate tool disabled');
+  }
+
+  const server = createServer({ readOnly });
   const transport = new StdioServerTransport();
   await server.connect(transport);
 
   console.error(`${SERVER_NAME} v${SERVER_VERSION} started`);
 }
 
-main().catch((error) => {
-  console.error('Fatal error:', error);
-  process.exit(1);
-});
+if (isMainModule()) {
+  main().catch((error) => {
+    console.error('Fatal error:', error);
+    process.exit(1);
+  });
+}

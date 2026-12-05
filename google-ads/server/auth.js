@@ -1,4 +1,5 @@
 import { GoogleAdsApi } from 'google-ads-api';
+import { normalizeCustomerId } from './utils/validation.js';
 
 // Required environment variables for OAuth 2.0 authentication.
 // Note: Google sunset Google Ads API developer tokens on September 9, 2026;
@@ -68,10 +69,15 @@ export function initializeGoogleAdsClient() {
  */
 export function getCustomerClient(customerId, loginCustomerId) {
   const client = initializeGoogleAdsClient();
+  const normalizedCustomerId = normalizeCustomerId(customerId, 'customer_id');
+  const rawLoginId = loginCustomerId || process.env.GOOGLE_ADS_LOGIN_CUSTOMER_ID;
+  const normalizedLoginId = rawLoginId
+    ? normalizeCustomerId(rawLoginId, loginCustomerId ? 'login_customer_id' : 'GOOGLE_ADS_LOGIN_CUSTOMER_ID')
+    : undefined;
 
   return client.Customer({
-    customer_id: customerId,
+    customer_id: normalizedCustomerId,
     refresh_token: process.env.GOOGLE_ADS_REFRESH_TOKEN,
-    login_customer_id: loginCustomerId || process.env.GOOGLE_ADS_LOGIN_CUSTOMER_ID,
+    login_customer_id: normalizedLoginId,
   });
 }
