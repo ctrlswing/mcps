@@ -14,7 +14,7 @@ export const SERVER_INSTRUCTIONS =
 export const ALL_TOOLS = [
   {
     name: 'list_accounts',
-    description: 'Discover accessible Google Ads accounts across all reachable MCCs and direct accounts. Omits closed/canceled accounts unless requested.',
+    description: 'Discover accessible Google Ads accounts across all reachable MCCs and direct accounts. Omits closed, canceled, and suspended accounts unless requested (reporting omitted counts).',
     annotations: {
       readOnlyHint: true,
       destructiveHint: false,
@@ -38,6 +38,11 @@ export const ALL_TOOLS = [
           description: 'Include CLOSED and CANCELED accounts',
           default: false
         },
+        include_suspended_accounts: {
+          type: 'boolean',
+          description: 'Include SUSPENDED accounts',
+          default: false
+        },
         refresh: {
           type: 'boolean',
           description: 'Bypass the 1-hour account cache and re-discover accessible accounts',
@@ -48,7 +53,7 @@ export const ALL_TOOLS = [
   },
   {
     name: 'query',
-    description: 'Execute a GAQL SELECT query and return raw Google Ads API values as compact JSON. Fields in micros (divide by 1,000,000): *_micros fields and metrics.average_cpc, average_cpm, average_cpv, average_cpe, average_cost, cost_per_conversion, cost_per_all_conversions. Value fields like conversions_value are already in account currency.',
+    description: 'Execute a GAQL SELECT query and return compact tabular JSON (data.fields + positional data.rows arrays) with enum names (strings) and raw Google Ads API numeric values. Auto-adds PARAMETERS omit_unselected_resource_names=true unless set. Fields in micros (divide by 1,000,000): *_micros and metrics.average_cpc, average_cpm, average_cpv, average_cpe, average_cost, cost_per_conversion, cost_per_all_conversions. Value fields like conversions_value are already in account currency.',
     annotations: {
       readOnlyHint: true,
       destructiveHint: false,

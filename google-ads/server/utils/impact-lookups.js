@@ -34,6 +34,15 @@ const ACCOUNT_LEVEL_ENTITIES = new Set([
   'customer_asset_set',
   'customer_conversion_goal',
   'customer_customizer',
+]);
+
+// Organizational metadata entities that never directly accrue ad spend
+const NON_SPEND_ENTITIES = new Set([
+  'label',
+  'campaign_label',
+  'ad_group_label',
+  'ad_group_ad_label',
+  'ad_group_criterion_label',
   'customer_label',
 ]);
 
@@ -97,6 +106,20 @@ function parseParentFromComposite(rn, childSegment, parentSegment) {
   const [parentId] = parts[3].split('~');
   if (!parentId || !/^\d+$/.test(parentId)) return null;
   return `customers/${parts[1]}/${parentSegment}/${parentId}`;
+}
+
+/**
+ * Peek the cached account currency_code without issuing any API call.
+ * @param {{ credentialKey?: string, customerId: string }} options
+ * @returns {string|null}
+ */
+export function getCachedAccountCurrencyCode({ credentialKey = 'default', customerId }) {
+  const key = `${credentialKey}:${customerId}`;
+  const cached = currencyCache.get(key);
+  if (cached && (Date.now() - cached.fetchedAt) < CURRENCY_CACHE_TTL_MS) {
+    return cached.currency;
+  }
+  return null;
 }
 
 /**
@@ -373,6 +396,10 @@ export async function buildImpactLookups(
     const rn = getOpResourceName(op);
     const before = rn ? beforeRecords.get(rn) : null;
 
+    if (NON_SPEND_ENTITIES.has(entity)) {
+      return { kind: 'non_spend', entity };
+    }
+
     if (entity === 'campaign_budget') {
       if (operation !== 'create' && isSafeRn(rn)) {
         budgetRns.add(rn);
@@ -573,11 +600,15 @@ export async function buildImpactLookups(
       return { kind: 'new_create' };
     }
 
+    if (operation === 'create') {
+      return { kind: 'new_create' };
+    }
+
     return { kind: 'other', targetRn: rn };
   });
 
   // 2. Fetch currency code (cached per credential + customer) only if any op needs spend
-  const needsAnySpend = opMeta.some(m => m.kind !== 'new_create' && m.kind !== 'other');
+  const needsAnySpend = opMeta.some(m => m.kind !== 'new_create' && m.kind !== 'non_spend' && m.kind !== 'other');
   let currency = null;
   if (needsAnySpend) {
     const currencyResult = await getAccountCurrencyCode(customer, { credentialKey, customerId });
@@ -1435,6 +1466,14 @@ export async function buildImpactLookups(
               coverage: { level: 'asset_group', rn: meta.targetRn, parentCampaignRn, costMicros: micros },
             })
           : makeUnavailableSpend();
+        break;
+      }
+
+      case 'non_spend': {
+        out.trailing_30d_spend = {
+          status: 'not_applicable',
+          reason: `${op.entity} is organizational metadata and does not accrue spend.`,
+        };
         break;
       }
 

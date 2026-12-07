@@ -106,8 +106,8 @@ const BIDDING_TYPE_TO_CAMPAIGN_FIELD = {
 
 const SEVERITY_ORDER = {
   reversible: 0,
-  unknown: 1,
-  reversible_with_cost: 2,
+  reversible_with_cost: 1,
+  unknown: 2,
   irreversible: 3,
 };
 
@@ -240,7 +240,7 @@ export const REVERSIBILITY_TABLE = {
     if (fields.some(f => BUDGET_COST_UPDATE_FIELDS.has(f))) {
       return {
         level: 'reversible_with_cost',
-        reason: 'Budget changes can be reverted, but significant budget shifts may trigger Smart Bidding recalibration and pacing changes.',
+        reason: 'Budget changes can be reverted, but spend accrued while active cannot be recovered and large shifts may trigger Smart Bidding recalibration and pacing changes.',
       };
     }
     return classifyRemainingFields(fields, BUDGET_SAFE_UPDATE_FIELDS, 'campaign_budget');
@@ -546,7 +546,9 @@ export function classifyOperationReversibility(normalizedOp, beforeRecord = null
 
 /**
  * Return the highest-risk reversibility level across a list of classifications.
- * Order: irreversible > reversible_with_cost > unknown > reversible.
+ * Order: irreversible > unknown > reversible_with_cost > reversible.
+ * Unclassified ("unknown") operations rank above reversible_with_cost because they have
+ * not been verified reversible and may be permanent.
  * @param {Array<{ level: string }>} items
  * @returns {'reversible'|'reversible_with_cost'|'irreversible'|'unknown'}
  */
@@ -554,9 +556,32 @@ export function summarizeWorstReversibility(items) {
   let worst = 'reversible';
   for (const item of items) {
     const lvl = item?.level || 'unknown';
-    if ((SEVERITY_ORDER[lvl] ?? 1) > (SEVERITY_ORDER[worst] ?? 0)) {
+    if ((SEVERITY_ORDER[lvl] ?? 2) > (SEVERITY_ORDER[worst] ?? 0)) {
       worst = lvl;
     }
   }
   return worst;
+}
+
+/**
+ * Count operations by reversibility level across a proposal batch.
+ * @param {Array<{ level: string }>} items
+ * @returns {{ reversible: number, reversible_with_cost: number, irreversible: number, unknown: number }}
+ */
+export function countReversibilityLevels(items) {
+  const counts = {
+    reversible: 0,
+    reversible_with_cost: 0,
+    irreversible: 0,
+    unknown: 0,
+  };
+  for (const item of items) {
+    const lvl = item?.level || 'unknown';
+    if (Object.prototype.hasOwnProperty.call(counts, lvl)) {
+      counts[lvl]++;
+    } else {
+      counts.unknown++;
+    }
+  }
+  return counts;
 }

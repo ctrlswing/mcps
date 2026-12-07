@@ -16,6 +16,7 @@ import {
   MAX_OPERATIONS_PER_PROPOSAL,
 } from '../utils/operation-transform.js';
 import { verifyAndConsumeProposalToken } from '../utils/proposal-token.js';
+import { mutateResourcesWithFieldMasks } from '../utils/field-mask.js';
 
 /**
  * Apply previously proposed changes after verifying the single-use signed token.
@@ -79,7 +80,7 @@ export async function applyChanges(params = {}, _deps = {}) {
     const createClient = _deps.createCustomerClient || getCustomerClient;
     const customer = createClient(customerId, resolution.loginCustomerId, _deps.credentials);
 
-    const response = await customer.mutateResources(normalizedOps, {
+    const response = await mutateResourcesWithFieldMasks(customer, normalizedOps, {
       partial_failure: partialFailure,
       validate_only: false,
     });

@@ -1,3 +1,4 @@
+import { enums, fields as gaFields, services } from 'google-ads-api';
 import { withResolvedCustomer } from '../auth.js';
 import { formatSuccess, formatError } from '../utils/response-format.js';
 import { getCustomerId } from '../utils/validation.js';
@@ -103,8 +104,31 @@ function findQueryClauses(query) {
 }
 
 /**
+ * Ensure the GAQL query includes PARAMETERS omit_unselected_resource_names=true
+ * unless the caller already explicitly set omit_unselected_resource_names.
+ * @param {string} queryWithLimit
+ * @returns {string}
+ */
+function ensureOmitUnselectedResourceNames(queryWithLimit) {
+  const { parametersIndex } = findQueryClauses(queryWithLimit);
+  if (parametersIndex === -1) {
+    return `${queryWithLimit} PARAMETERS omit_unselected_resource_names=true`;
+  }
+
+  const paramsClause = queryWithLimit.slice(parametersIndex);
+  if (/\bomit_unselected_resource_names\b/i.test(paramsClause)) {
+    return queryWithLimit;
+  }
+
+  const trimmed = queryWithLimit.trimEnd();
+  const separator = trimmed.endsWith(',') ? ' ' : ', ';
+  return `${trimmed}${separator}omit_unselected_resource_names=true`;
+}
+
+/**
  * Apply GAQL LIMIT safely before any PARAMETERS clause, honor inline LIMIT,
- * enforce MAX_QUERY_LIMIT, and fetch one extra row (within cap) for exact truncation detection.
+ * enforce MAX_QUERY_LIMIT, fetch one extra row (within cap) for exact truncation detection,
+ * and append PARAMETERS omit_unselected_resource_names=true unless already specified.
  *
  * @param {string} rawQuery - Trimmed GAQL query
  * @param {number} [requestedLimit=100] - Caller-specified row limit
@@ -135,33 +159,98 @@ export function prepareGaqlQuery(rawQuery, requestedLimit = DEFAULT_QUERY_LIMIT,
 
   const fetchLimit = Math.min(effectiveLimit + 1, maxLimit);
 
-  let finalQuery;
+  let queryWithLimit;
   if (limitMatch) {
-    finalQuery =
+    queryWithLimit =
       cleaned.slice(0, limitMatch.index) +
       `LIMIT ${fetchLimit}` +
       cleaned.slice(limitMatch.index + limitMatch.length);
   } else if (parametersIndex !== -1) {
     const before = cleaned.slice(0, parametersIndex).trimEnd();
     const paramsClause = cleaned.slice(parametersIndex);
-    finalQuery = `${before} LIMIT ${fetchLimit} ${paramsClause}`;
+    queryWithLimit = `${before} LIMIT ${fetchLimit} ${paramsClause}`;
   } else {
-    finalQuery = `${cleaned} LIMIT ${fetchLimit}`;
+    queryWithLimit = `${cleaned} LIMIT ${fetchLimit}`;
   }
+
+  const finalQuery = ensureOmitUnselectedResourceNames(queryWithLimit);
 
   return { finalQuery, effectiveLimit, fetchLimit };
 }
 
 /**
+ * Decode a numeric Google Ads enum value (or array of numeric enums) back into its
+ * canonical Google Ads API string enum name using google-ads-api's field metadata.
+ * Google's REST API returns string enum names on the wire; google-ads-api's REST parser
+ * converts them to integers for gRPC compatibility.
+ *
+ * @param {string} fieldPath - Dotted GAQL field path (e.g. "campaign.status")
+ * @param {*} value
+ * @returns {*}
+ */
+export function decodeEnumFieldValue(fieldPath, value) {
+  const enumName = gaFields?.enumFields?.[fieldPath];
+  if (!enumName) return value;
+  const enumTable = enums?.[enumName];
+  if (!enumTable) return value;
+
+  if (typeof value === 'number' && typeof enumTable[value] === 'string') {
+    return enumTable[value];
+  }
+  if (Array.isArray(value)) {
+    return value.map(item =>
+      (typeof item === 'number' && typeof enumTable[item] === 'string') ? enumTable[item] : item
+    );
+  }
+  return value;
+}
+
+/**
+ * Overlay stringified enum names from a protobuf-decoded shadow object onto an original
+ * nested value without dropping unknown fields or coercing non-enum types (e.g. string IDs).
+ */
+function mergeShadowEnums(orig, shadow) {
+  if (orig === null || orig === undefined || shadow === null || shadow === undefined) {
+    return orig;
+  }
+  if (typeof orig === 'number' && typeof shadow === 'string') {
+    return shadow;
+  }
+  if (Array.isArray(orig) && Array.isArray(shadow)) {
+    return orig.map((item, idx) => mergeShadowEnums(item, shadow[idx]));
+  }
+  if (typeof orig === 'object' && !Array.isArray(orig) && typeof shadow === 'object' && !Array.isArray(shadow)) {
+    const out = {};
+    for (const [k, v] of Object.entries(orig)) {
+      out[k] = Object.prototype.hasOwnProperty.call(shadow, k) ? mergeShadowEnums(v, shadow[k]) : v;
+    }
+    return out;
+  }
+  return orig;
+}
+
+function getNestedValueByPath(obj, dottedPath) {
+  let cursor = obj;
+  for (const part of dottedPath.split('.')) {
+    if (!cursor || typeof cursor !== 'object') return undefined;
+    cursor = cursor[part];
+  }
+  return cursor;
+}
+
+/**
  * Flatten a nested result row into a flat object without mutating or duplicating values.
  * Converts nested structures like { campaign: { id: '123' } } to { 'campaign.id': '123' }.
- * Preserves Google Ads API raw values (no micros conversion).
+ * Preserves Google Ads API raw numeric/micros values while restoring enum names (strings)
+ * from numeric enum codes produced by google-ads-api's parser.
  *
  * @param {Object} row - Query result row
  * @param {string} [prefix=''] - Key prefix for nested objects
+ * @param {{ rootRow?: Object, shadowCache?: Map<string, Object|null> }} [_ctx] - Internal recursion context
  * @returns {Object} Flattened row
  */
-export function flattenRow(row, prefix = '') {
+export function flattenRow(row, prefix = '', _ctx = null) {
+  const ctx = _ctx || { rootRow: row, shadowCache: new Map() };
   const result = {};
 
   for (const [key, value] of Object.entries(row)) {
@@ -170,9 +259,27 @@ export function flattenRow(row, prefix = '') {
     if (value === null || value === undefined) {
       result[newKey] = null;
     } else if (typeof value === 'object' && !Array.isArray(value)) {
-      Object.assign(result, flattenRow(value, newKey));
+      Object.assign(result, flattenRow(value, newKey, ctx));
+    } else if (Array.isArray(value)) {
+      if (value.some(item => item && typeof item === 'object' && !Array.isArray(item))) {
+        const rootKey = newKey.split('.')[0];
+        if (!ctx.shadowCache.has(rootKey)) {
+          try {
+            const msg = services.GoogleAdsRow.fromObject({ [rootKey]: ctx.rootRow[rootKey] });
+            const obj = services.GoogleAdsRow.toObject(msg, { enums: String });
+            ctx.shadowCache.set(rootKey, obj);
+          } catch {
+            ctx.shadowCache.set(rootKey, null);
+          }
+        }
+        const shadowRoot = ctx.shadowCache.get(rootKey);
+        const shadowVal = shadowRoot ? getNestedValueByPath(shadowRoot, newKey) : undefined;
+        result[newKey] = shadowVal !== undefined ? mergeShadowEnums(value, shadowVal) : value;
+      } else {
+        result[newKey] = decodeEnumFieldValue(newKey, value);
+      }
     } else {
-      result[newKey] = value;
+      result[newKey] = decodeEnumFieldValue(newKey, value);
     }
   }
 
@@ -271,7 +378,16 @@ export async function runGaqlQuery(params = {}, _deps = {}) {
 
     const rowsFetched = trimmedResults.length;
     const flattenedRows = trimmedResults.map(row => flattenRow(row));
-    const fields = flattenedRows.length > 0 ? Object.keys(flattenedRows[0]) : [];
+    const fieldSet = new Set();
+    for (const row of flattenedRows) {
+      for (const key of Object.keys(row)) {
+        fieldSet.add(key);
+      }
+    }
+    const fields = [...fieldSet];
+    const tabularRows = flattenedRows.map(row =>
+      fields.map(field => (Object.prototype.hasOwnProperty.call(row, field) ? row[field] : null))
+    );
 
     const queryPreview = finalQuery.length > 200
       ? finalQuery.substring(0, 200) + '...'
@@ -280,7 +396,7 @@ export async function runGaqlQuery(params = {}, _deps = {}) {
     // Measure worst-case JSON envelope overhead (with fields + metadata + truncation warning)
     const sampleEnvelope = formatSuccess({
       summary: `Query fetched ${rowsFetched} rows, but row 1 (999999999 bytes) exceeded the ${maxResponseBytes} byte cap (0 rows returned) in ${executionTime}ms`,
-      data: { rows: [], fields },
+      data: { fields, rows: [] },
       metadata: {
         customer_id: customerId,
         login_customer_id: resolution.loginCustomerId,
@@ -304,7 +420,7 @@ export async function runGaqlQuery(params = {}, _deps = {}) {
     const envelopeOverheadBytes = Buffer.byteLength(sampleEnvelope.content[0].text, 'utf8');
 
     const { rows: data, truncatedByBytes, firstRowBytes } = capRowsToByteBudget(
-      flattenedRows,
+      tabularRows,
       maxResponseBytes,
       envelopeOverheadBytes
     );
@@ -338,8 +454,8 @@ export async function runGaqlQuery(params = {}, _deps = {}) {
     const buildResponse = (responseBytes) => formatSuccess({
       summary,
       data: {
+        fields,
         rows: data,
-        fields
       },
       metadata: {
         customer_id: customerId,

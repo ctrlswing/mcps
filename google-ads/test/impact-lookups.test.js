@@ -779,4 +779,23 @@ describe('Graceful degradation and propose_changes integration', () => {
     assert.equal(MAX_SHARED_CAMPAIGNS_DETAIL, 10);
     assert.equal(MAX_SPEND_ENTITIES_DETAIL, 10);
   });
+
+  test('label and *_label operations report trailing_30d_spend as not_applicable with zero spend queries', async () => {
+    const { customer, queries } = createQueryMock([]); // Must make ZERO queries!
+    const ops = [
+      { entity: 'label', operation: 'create', resource: { name: 'Q4 Promo' } },
+      { entity: 'label', operation: 'update', resource: { resource_name: 'customers/1234567890/labels/1', name: 'Q4 Updated' } },
+      { entity: 'label', operation: 'remove', resource: 'customers/1234567890/labels/2' },
+      { entity: 'campaign_label', operation: 'create', resource: { campaign: 'customers/1234567890/campaigns/1', label: 'customers/1234567890/labels/1' } },
+      { entity: 'customer_label', operation: 'remove', resource: 'customers/1234567890/customerLabels/1' },
+    ];
+
+    const res = await buildImpactLookups(customer, ops, { customerId: '1234567890' });
+    assert.equal(queries.length, 0);
+    assert.equal(res.impactSummary.trailing_30d_spend.status, 'not_applicable');
+    for (const opOut of res.perOperation) {
+      assert.equal(opOut.trailing_30d_spend.status, 'not_applicable');
+      assert.match(opOut.trailing_30d_spend.reason, /metadata/i);
+    }
+  });
 });

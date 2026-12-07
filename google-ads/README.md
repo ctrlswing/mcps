@@ -94,12 +94,13 @@ Remove `GOOGLE_ADS_READ_ONLY` or set to `false` to enable `apply_changes`.
 
 ### list_accounts
 
-Discover all accessible Google Ads accounts via `listAccessibleCustomers` and walk reachable MCC hierarchies with bounded concurrency. A failure on one accessible account does not fail the walk. Closed and canceled accounts are omitted unless requested.
+Discover all accessible Google Ads accounts via `listAccessibleCustomers` and walk reachable MCC hierarchies with bounded concurrency. A failure on one accessible account does not fail the walk. Closed, canceled, and suspended accounts are omitted unless requested (with omitted counts reported in the summary and metadata).
 
 **Parameters:**
 - `login_customer_id` (string, optional): MCC account ID to enumerate specifically instead of discovering all accessible hierarchies
 - `include_manager_accounts` (boolean, optional): Include manager (MCC) accounts in results (default: `false`)
 - `include_closed_accounts` (boolean, optional): Include `CLOSED` and `CANCELED` accounts in results (default: `false`)
+- `include_suspended_accounts` (boolean, optional): Include `SUSPENDED` accounts in results (default: `false`)
 - `refresh` (boolean, optional): Bypass the 1-hour account discovery cache and re-walk accessible accounts (default: `false`)
 
 **Returns:** Array of account objects with `id`, `name`, `is_manager`, `currency`, `timezone`, `status`, and resolved `login_customer_id` (plus routing metadata).
@@ -125,7 +126,7 @@ Query `GoogleAdsFieldService` directly (with no account routing) to inspect a re
 
 ### query
 
-Execute any GAQL `SELECT` query. Returns Google's raw values as compact JSON (no converted dollar duplicates). Inserts `LIMIT` before any `PARAMETERS` clause, honors inline `LIMIT`, caps at 10,000 rows, and fetches one extra row within that cap for exact truncation detection.
+Execute any GAQL `SELECT` query. Returns compact tabular JSON (`data.fields` + positional `data.rows` arrays) with Google Ads API enum names (strings) and raw numeric values (no converted dollar duplicates). Automatically appends `PARAMETERS omit_unselected_resource_names=true` unless explicitly set, inserts `LIMIT` before any `PARAMETERS` clause, honors inline `LIMIT`, caps at 10,000 rows, and fetches one extra row within that cap for exact truncation detection.
 
 Money fields in micros (divide by `1,000,000` for account currency): `*_micros` fields and `metrics.average_cpc`, `metrics.average_cpm`, `metrics.average_cpv`, `metrics.average_cpe`, `metrics.average_cost`, `metrics.cost_per_conversion`, `metrics.cost_per_all_conversions`. Value fields like `metrics.conversions_value` are already in account currency.
 
@@ -147,8 +148,8 @@ Money fields in micros (divide by `1,000,000` for account currency): `*_micros` 
 ### propose_changes
 
 Read-only validation and impact analysis for `GoogleAdsService.Mutate` batches (max 100 operations per proposal, `partial_failure` defaults to `false`). Validates against Google with `validate_only=true`; issues no token if validation reports any error. On success, returns a structured result (with published `outputSchema`) and compact text JSON containing:
-- **Before → after diffs** for the 12 core entity types (`campaign`, `campaign_budget`, `ad_group`, `ad_group_criterion`, `campaign_criterion`, `ad_group_ad`, `ad`, `bidding_strategy`, `shared_set`, `campaign_shared_set`, `asset_group`, `conversion_action`), with full oneof reads for bidding strategies; other entity types are marked `diff_status: "unknown"` on updates/removes.
-- **Reversibility** from a fixed classification table (`reversible`, `reversible_with_cost` with reason, `irreversible` with reason, or `unknown`).
+- **Before → after diffs** for the 14 core entity types (`campaign`, `campaign_budget`, `ad_group`, `ad_group_criterion`, `campaign_criterion`, `ad_group_ad`, `ad`, `bidding_strategy`, `shared_set`, `campaign_shared_set`, `shared_criterion`, `customer_negative_criterion`, `asset_group`, `conversion_action`), with full oneof reads for bidding strategies, account-currency display on money `*_micros` fields (plus non-blocking warnings on `>=10x` or `<=0.1x` jumps); other entity types are marked `diff_status: "unknown"` on updates/removes.
+- **Reversibility** from a fixed classification table (`reversible`, `reversible_with_cost` with reason, `irreversible` with reason, or `unknown`), with batch-level `reversibility_counts` and `unknown_diff_count` so unclassified operations are never hidden in mixed batches.
 - **Shared impact** for shared budgets, portfolio bidding strategies, shared negative lists (via `campaign_shared_set`), shared assets/asset sets, conversion actions, and account-level changes — reporting how many campaigns are affected and listing up to 10 (with `more_campaigns_count` for the rest).
 - **Trailing 30-day spend** in the account's currency (currency code cached per credential+customer; no status filter so paused/removed items still report spend; shared items sum across all campaigns using them; proposal summary caps per-entity detail at 10 and rolls remaining entities into `other_entities`). Any lookup failure reports `"not_available"` rather than failing the proposal.
 - **Routing** (`login_customer_id` and `login_customer_source`).

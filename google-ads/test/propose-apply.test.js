@@ -6,7 +6,7 @@
 
 import { test, describe, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { enums } from 'google-ads-api';
+import { enums, Customer } from 'google-ads-api';
 import {
   createProposalToken,
   verifyAndConsumeProposalToken,
@@ -17,7 +17,13 @@ import {
 import {
   classifyOperationReversibility,
   summarizeWorstReversibility,
+  countReversibilityLevels,
 } from '../server/utils/reversibility.js';
+import {
+  buildUpdateMaskPaths,
+  mutateResourcesWithFieldMasks,
+} from '../server/utils/field-mask.js';
+import { formatMicrosAsCurrency } from '../server/utils/impact-diff.js';
 import {
   proposeChanges,
   PROPOSE_CHANGES_OUTPUT_SCHEMA,
@@ -1050,5 +1056,343 @@ describe('Codex review regression tests (write-safety, retries, diffs, reversibi
     assert.match(applyBody.metadata.errors[0].message, /Bearer \[REDACTED\]/);
     assert.match(applyBody.metadata.errors[0].trigger, /Bearer \[REDACTED\]/);
     assert.equal(applyBody.metadata.errors[0].operation_index, 0);
+  });
+});
+
+describe('Live-test regression fixes (field masks, micros display/warnings, unknown visibility, shared_criterion diffs)', () => {
+  test('Item 2: buildUpdateMaskPaths expands empty bidding sub-objects with subfields, preserves subfield-less empty messages, and skips resource_name', () => {
+    assert.deepEqual(
+      buildUpdateMaskPaths(
+        { resource_name: 'customers/1234567890/campaigns/1', manual_cpc: {} },
+        { entity: 'campaign' }
+      ),
+      ['manual_cpc.enhanced_cpc_enabled']
+    );
+    assert.deepEqual(
+      buildUpdateMaskPaths(
+        { resource_name: 'customers/1234567890/campaigns/1', maximize_conversions: {} },
+        { entity: 'campaign' }
+      ),
+      ['maximize_conversions.target_cpa_micros']
+    );
+    assert.deepEqual(
+      buildUpdateMaskPaths(
+        { resource_name: 'customers/1234567890/campaigns/1', maximize_conversion_value: {} },
+        { entity: 'campaign' }
+      ),
+      ['maximize_conversion_value.target_roas']
+    );
+    assert.deepEqual(
+      buildUpdateMaskPaths(
+        { resource_name: 'customers/1234567890/campaigns/1', target_spend: {} },
+        { entity: 'campaign' }
+      ),
+      ['target_spend.cpc_bid_ceiling_micros']
+    );
+    assert.deepEqual(
+      buildUpdateMaskPaths(
+        { resource_name: 'customers/1234567890/campaigns/1', percent_cpc: {} },
+        { entity: 'campaign' }
+      ),
+      ['percent_cpc.enhanced_cpc_enabled']
+    );
+    // Truly subfield-less messages keep their parent path
+    assert.deepEqual(
+      buildUpdateMaskPaths(
+        { resource_name: 'customers/1234567890/campaigns/1', manual_cpm: {} },
+        { entity: 'campaign' }
+      ),
+      ['manual_cpm']
+    );
+    assert.deepEqual(
+      buildUpdateMaskPaths(
+        { resource_name: 'customers/1234567890/campaigns/1', manual_cpv: {}, status: 'PAUSED' },
+        { entity: 'campaign' }
+      ),
+      ['manual_cpv', 'status']
+    );
+    // Explicit nested fields still emit leaf paths and omit resourceName / resource_name
+    assert.deepEqual(
+      buildUpdateMaskPaths(
+        { resourceName: 'customers/1234567890/campaigns/1', manual_cpc: { enhanced_cpc_enabled: false } },
+        { entity: 'campaign' }
+      ),
+      ['manual_cpc.enhanced_cpc_enabled']
+    );
+  });
+
+  test('Item 2: mutateResourcesWithFieldMasks patches update_mask on real Customer MutateGoogleAdsRequest for propose_changes and apply_changes', async () => {
+    const sentRequests = [];
+    const realLikeCustomer = Object.create(Customer.prototype);
+    realLikeCustomer.customerOptions = { customer_id: '1234567890', refresh_token: 'r' };
+    realLikeCustomer.clientOptions = { client_id: 'c', client_secret: 's', developer_token: '' };
+    realLikeCustomer.loadService = () => ({
+      mutate: async (req) => {
+        sentRequests.push(req);
+        return [{
+          mutate_operation_responses: [
+            { campaign_result: { resource_name: 'customers/1234567890/campaigns/1' }, response: 'campaign_result' },
+          ],
+          partial_failure_error: null,
+        }];
+      },
+    });
+    realLikeCustomer.query = async (q) => {
+      if (q.includes('customer.currency_code')) return [{ customer: { currency_code: 'USD' } }];
+      if (q.includes('FROM campaign ')) {
+        return [{
+          campaign: {
+            resource_name: 'customers/1234567890/campaigns/1',
+            id: 1,
+            name: 'Shopping',
+            status: enums.CampaignStatus.ENABLED,
+            bidding_strategy_type: enums.BiddingStrategyType.TARGET_ROAS,
+            target_roas: { target_roas: 4.0 },
+          },
+        }];
+      }
+      return [];
+    };
+
+    const ops = [
+      {
+        entity: 'campaign',
+        operation: 'update',
+        resource: { resource_name: 'customers/1234567890/campaigns/1', manual_cpc: {} },
+      },
+    ];
+    const deps = { ...createMockRoutingDeps(realLikeCustomer), signingKey: 'mask-test-key' };
+
+    const prop = await proposeChanges({ customer_id: '1234567890', operations: ops }, deps);
+    assert.equal(prop.isError, undefined);
+    assert.equal(sentRequests.length, 1);
+    assert.equal(sentRequests[0].validate_only, true);
+    assert.deepEqual(
+      sentRequests[0].mutate_operations[0].campaign_operation.update_mask.paths,
+      ['manual_cpc.enhanced_cpc_enabled']
+    );
+
+    const applied = await applyChanges(
+      { customer_id: '1234567890', operations: ops, token: prop.structuredContent.token },
+      deps
+    );
+    assert.equal(applied.isError, undefined);
+    assert.equal(sentRequests.length, 2);
+    assert.equal(sentRequests[1].validate_only, false);
+    assert.deepEqual(
+      sentRequests[1].mutate_operations[0].campaign_operation.update_mask.paths,
+      ['manual_cpc.enhanced_cpc_enabled']
+    );
+  });
+
+  test('Item 3: 1,000x budget typo keeps raw micros, displays account currency + ratio, and emits non-blocking >=10x/<=0.1x warning', async () => {
+    const budgetRn = 'customers/1234567890/campaignBudgets/99';
+    const mockCustomer = {
+      mutateResources: async () => ({ mutate_operation_responses: [], partial_failure_error: null }),
+      query: async (q) => {
+        if (q.includes('customer.currency_code')) return [{ customer: { currency_code: 'USD' } }];
+        if (q.includes('FROM campaign_budget')) {
+          return [{ campaign_budget: { resource_name: budgetRn, name: 'Main Budget', amount_micros: 200_000_000, status: 'ENABLED' } }];
+        }
+        return [];
+      },
+    };
+    const deps = { ...createMockRoutingDeps(mockCustomer), signingKey: 'typo-key' };
+
+    // 1. 1,000x increase ($200/day -> $200,000/day)
+    const propJump = await proposeChanges(
+      {
+        customer_id: '1234567890',
+        operations: [{ entity: 'campaign_budget', operation: 'update', resource: { resource_name: budgetRn, amount_micros: 200_000_000_000 } }],
+      },
+      deps
+    );
+    assert.equal(propJump.isError, undefined);
+    const sc = propJump.structuredContent;
+    assert.ok(sc.token.startsWith('v1.'), 'Warning is non-blocking; token is still issued');
+    const change = sc.operations[0].changes.find(c => c.field === 'amount_micros');
+    assert.equal(change.before, 200_000_000);
+    assert.equal(change.after, 200_000_000_000);
+    assert.equal(change.display, '200.00 USD -> 200,000.00 USD (1000x)');
+    assert.ok(
+      sc.warnings.some(w => /1000x increase/.test(w) && /200\.00 USD -> 200,000\.00 USD/.test(w) && /Verify micros units/.test(w)),
+      `Expected 1000x micros warning, got: ${JSON.stringify(sc.warnings)}`
+    );
+    assert.match(sc.summary, /WARNING: 1 large micros change/);
+
+    // 2. 1,000x decrease ($200/day -> $0.20/day) also warns
+    const propDrop = await proposeChanges(
+      {
+        customer_id: '1234567890',
+        operations: [{ entity: 'campaign_budget', operation: 'update', resource: { resource_name: budgetRn, amount_micros: 200_000 } }],
+      },
+      deps
+    );
+    assert.ok(
+      propDrop.structuredContent.warnings.some(w => /1000x decrease/.test(w) && /200\.00 USD -> 0\.20 USD/.test(w))
+    );
+
+    // 3. Modest 25% change ($200/day -> $250/day) displays currency without jump warning
+    const propSmall = await proposeChanges(
+      {
+        customer_id: '1234567890',
+        operations: [{ entity: 'campaign_budget', operation: 'update', resource: { resource_name: budgetRn, amount_micros: 250_000_000 } }],
+      },
+      deps
+    );
+    const smallChange = propSmall.structuredContent.operations[0].changes.find(c => c.field === 'amount_micros');
+    assert.equal(smallChange.display, '200.00 USD -> 250.00 USD (+25%)');
+    assert.equal(propSmall.structuredContent.warnings.some(w => /Verify micros units/.test(w)), false);
+
+    // 4. Sub-cent precision preserved (e.g., $0.005 CPC bid)
+    assert.equal(formatMicrosAsCurrency(5_000, 'USD'), '0.005 USD');
+  });
+
+  test('Item 4: unknown reversibility and unknown diffs are NEVER hidden at the batch summary level', async () => {
+    assert.equal(
+      summarizeWorstReversibility([{ level: 'reversible_with_cost' }, { level: 'unknown' }]),
+      'unknown'
+    );
+    assert.equal(
+      summarizeWorstReversibility([{ level: 'irreversible' }, { level: 'unknown' }]),
+      'irreversible'
+    );
+    assert.deepEqual(
+      countReversibilityLevels([
+        { level: 'reversible' },
+        { level: 'reversible_with_cost' },
+        { level: 'unknown' },
+        { level: 'irreversible' },
+      ]),
+      { reversible: 1, reversible_with_cost: 1, irreversible: 1, unknown: 1 }
+    );
+
+    const budgetRn = 'customers/1234567890/campaignBudgets/99';
+    const bidModRn = 'customers/1234567890/adGroupBidModifiers/10~30001';
+    const campRn = 'customers/1234567890/campaigns/1';
+    const mockCustomer = {
+      mutateResources: async () => ({ mutate_operation_responses: [], partial_failure_error: null }),
+      query: async (q) => {
+        if (q.includes('customer.currency_code')) return [{ customer: { currency_code: 'USD' } }];
+        if (q.includes('FROM campaign_budget')) {
+          return [{ campaign_budget: { resource_name: budgetRn, name: 'Budget', amount_micros: 50_000_000, status: 'ENABLED' } }];
+        }
+        if (q.includes('FROM campaign ')) {
+          return [{ campaign: { resource_name: campRn, name: 'Search', status: 'ENABLED' } }];
+        }
+        return [];
+      },
+    };
+    const deps = { ...createMockRoutingDeps(mockCustomer), signingKey: 'unknown-batch-key' };
+
+    // Case A: [budget update (reversible_with_cost), ad_group_bid_modifier (unknown)]
+    const propA = await proposeChanges(
+      {
+        customer_id: '1234567890',
+        operations: [
+          { entity: 'campaign_budget', operation: 'update', resource: { resource_name: budgetRn, amount_micros: 60_000_000 } },
+          { entity: 'ad_group_bid_modifier', operation: 'update', resource: { resource_name: bidModRn, bid_modifier: 1.2 } },
+        ],
+      },
+      deps
+    );
+    const scA = propA.structuredContent;
+    assert.equal(scA.worst_reversibility, 'unknown');
+    assert.deepEqual(scA.impact_summary.reversibility_counts, {
+      reversible: 0,
+      reversible_with_cost: 1,
+      irreversible: 0,
+      unknown: 1,
+    });
+    assert.equal(scA.impact_summary.unknown_diff_count, 1);
+    assert.match(scA.summary, /worst reversibility: unknown/);
+    assert.match(scA.summary, /1 unknown reversibility, 1 unknown diff/);
+    assert.ok(scA.warnings.some(w => /unknown reversibility \(op index: 1\)/.test(w)));
+    assert.ok(scA.warnings.some(w => /unknown before\/after diff \(op index: 1\)/.test(w)));
+
+    // Case B: [campaign remove (irreversible), ad_group_bid_modifier (unknown)] -> still surfaces unknown at top level!
+    const propB = await proposeChanges(
+      {
+        customer_id: '1234567890',
+        operations: [
+          { entity: 'campaign', operation: 'remove', resource: campRn },
+          { entity: 'ad_group_bid_modifier', operation: 'update', resource: { resource_name: bidModRn, bid_modifier: 1.2 } },
+        ],
+      },
+      deps
+    );
+    const scB = propB.structuredContent;
+    assert.equal(scB.worst_reversibility, 'irreversible');
+    assert.equal(scB.impact_summary.reversibility_counts.unknown, 1);
+    assert.equal(scB.impact_summary.unknown_diff_count, 1);
+    assert.match(scB.summary, /worst reversibility: irreversible; 1 unknown reversibility, 1 unknown diff/);
+  });
+
+  test('Item 5: removing a shared_criterion (shared negative keyword) or customer_negative_criterion shows known diff with keyword details', async () => {
+    const scRn = 'customers/1234567890/sharedCriteria/500~888';
+    const cncRn = 'customers/1234567890/customerNegativeCriteria/777';
+    const mockCustomer = {
+      mutateResources: async () => ({ mutate_operation_responses: [], partial_failure_error: null }),
+      query: async (q) => {
+        if (q.includes('customer.currency_code')) return [{ customer: { currency_code: 'USD' } }];
+        if (q.includes('FROM shared_criterion')) {
+          return [{
+            shared_criterion: {
+              resource_name: scRn,
+              criterion_id: 888,
+              shared_set: 'customers/1234567890/sharedSets/500',
+              type: enums.CriterionType.KEYWORD,
+              negative: true,
+              keyword: { text: 'xl', match_type: enums.KeywordMatchType.BROAD },
+              placement: {}, // empty sibling sub-object should be skipped cleanly
+            },
+          }];
+        }
+        if (q.includes('FROM customer_negative_criterion')) {
+          return [{
+            customer_negative_criterion: {
+              resource_name: cncRn,
+              id: 777,
+              type: enums.CriterionType.IP_BLOCK,
+              ip_block: { ip_address: '203.0.113.5' },
+              placement: {},
+            },
+          }];
+        }
+        return [];
+      },
+    };
+    const deps = { ...createMockRoutingDeps(mockCustomer), signingKey: 'neg-diff-key' };
+
+    const prop = await proposeChanges(
+      {
+        customer_id: '1234567890',
+        operations: [
+          { entity: 'shared_criterion', operation: 'remove', resource: scRn },
+          { entity: 'customer_negative_criterion', operation: 'remove', resource: cncRn },
+        ],
+      },
+      deps
+    );
+    assert.equal(prop.isError, undefined);
+    const [op0, op1] = prop.structuredContent.operations;
+
+    assert.equal(op0.diff_status, 'known');
+    const kwChange = op0.changes.find(c => c.field === 'keyword');
+    assert.deepEqual(kwChange, {
+      field: 'keyword',
+      before: { text: 'xl', match_type: 'BROAD' },
+      after: null,
+    });
+    assert.equal(op0.changes.find(c => c.field === 'type').before, 'KEYWORD');
+    assert.equal(op0.changes.find(c => c.field === 'placement'), undefined, 'Empty sibling sub-object omitted');
+
+    assert.equal(op1.diff_status, 'known');
+    assert.deepEqual(op1.changes.find(c => c.field === 'ip_block'), {
+      field: 'ip_block',
+      before: { ip_address: '203.0.113.5' },
+      after: null,
+    });
+    assert.equal(op1.changes.find(c => c.field === 'placement'), undefined);
   });
 });

@@ -21,14 +21,17 @@ afterEach(() => {
 });
 
 describe('prepareGaqlQuery', () => {
-  test('appends LIMIT with +1 probe when query has no LIMIT', () => {
+  test('appends LIMIT with +1 probe and PARAMETERS omit_unselected_resource_names=true when query has no LIMIT', () => {
     const res = prepareGaqlQuery('SELECT campaign.id FROM campaign', 50);
     assert.equal(res.effectiveLimit, 50);
     assert.equal(res.fetchLimit, 51);
-    assert.equal(res.finalQuery, 'SELECT campaign.id FROM campaign LIMIT 51');
+    assert.equal(
+      res.finalQuery,
+      'SELECT campaign.id FROM campaign LIMIT 51 PARAMETERS omit_unselected_resource_names=true'
+    );
   });
 
-  test('inserts LIMIT before PARAMETERS clause', () => {
+  test('inserts LIMIT before PARAMETERS clause and appends omit_unselected_resource_names=true', () => {
     const res = prepareGaqlQuery(
       'SELECT campaign.id FROM campaign PARAMETERS include_drafts=true',
       100
@@ -37,7 +40,18 @@ describe('prepareGaqlQuery', () => {
     assert.equal(res.fetchLimit, 101);
     assert.equal(
       res.finalQuery,
-      'SELECT campaign.id FROM campaign LIMIT 101 PARAMETERS include_drafts=true'
+      'SELECT campaign.id FROM campaign LIMIT 101 PARAMETERS include_drafts=true, omit_unselected_resource_names=true'
+    );
+  });
+
+  test('respects explicit omit_unselected_resource_names=false in caller PARAMETERS clause', () => {
+    const res = prepareGaqlQuery(
+      'SELECT campaign.id FROM campaign PARAMETERS omit_unselected_resource_names=false',
+      25
+    );
+    assert.equal(
+      res.finalQuery,
+      'SELECT campaign.id FROM campaign LIMIT 26 PARAMETERS omit_unselected_resource_names=false'
     );
   });
 
@@ -58,14 +72,20 @@ describe('prepareGaqlQuery', () => {
     const res = prepareGaqlQuery('SELECT campaign.id FROM campaign LIMIT 50000', 100);
     assert.equal(res.effectiveLimit, MAX_QUERY_LIMIT);
     assert.equal(res.fetchLimit, MAX_QUERY_LIMIT);
-    assert.equal(res.finalQuery, 'SELECT campaign.id FROM campaign LIMIT 10000');
+    assert.equal(
+      res.finalQuery,
+      'SELECT campaign.id FROM campaign LIMIT 10000 PARAMETERS omit_unselected_resource_names=true'
+    );
   });
 
   test('never exceeds 10,000 when requestedLimit is 10,000', () => {
     const res = prepareGaqlQuery('SELECT campaign.id FROM campaign', 10000);
     assert.equal(res.effectiveLimit, 10000);
     assert.equal(res.fetchLimit, 10000);
-    assert.equal(res.finalQuery, 'SELECT campaign.id FROM campaign LIMIT 10000');
+    assert.equal(
+      res.finalQuery,
+      'SELECT campaign.id FROM campaign LIMIT 10000 PARAMETERS omit_unselected_resource_names=true'
+    );
   });
 
   test('ignores LIMIT and PARAMETERS inside quoted string literals', () => {
@@ -77,13 +97,16 @@ describe('prepareGaqlQuery', () => {
     assert.equal(res.fetchLimit, 21);
     assert.equal(
       res.finalQuery,
-      "SELECT campaign.id FROM campaign WHERE campaign.name = 'LIMIT 5 PARAMETERS foo' LIMIT 21"
+      "SELECT campaign.id FROM campaign WHERE campaign.name = 'LIMIT 5 PARAMETERS foo' LIMIT 21 PARAMETERS omit_unselected_resource_names=true"
     );
   });
 
   test('strips trailing semicolon before inserting LIMIT', () => {
     const res = prepareGaqlQuery('SELECT campaign.id FROM campaign;', 10);
-    assert.equal(res.finalQuery, 'SELECT campaign.id FROM campaign LIMIT 11');
+    assert.equal(
+      res.finalQuery,
+      'SELECT campaign.id FROM campaign LIMIT 11 PARAMETERS omit_unselected_resource_names=true'
+    );
   });
 
   test('rejects invalid limit values', () => {
@@ -111,6 +134,47 @@ describe('flattenRow', () => {
     assert.equal('campaign_budget.amount' in flat, false);
     assert.equal(flat['metrics.average_cpc'], 300000);
     assert.equal(flat['metrics.conversions_value'], 2500);
+  });
+
+  test('decodes numeric Google Ads enum values (scalar, repeated, and nested array objects) back to enum names while leaving numeric metrics intact', () => {
+    const row = {
+      campaign: {
+        id: 12345,
+        status: 3, // PAUSED
+        advertising_channel_type: 4, // SHOPPING
+        primary_status_reasons: [1, 2], // UNKNOWN, CAMPAIGN_REMOVED
+      },
+      ad_group_ad: {
+        status: 2, // ENABLED
+        ad: {
+          responsive_search_ad: {
+            headlines: [{ text: 'Dishwasher Sale', pinned_field: 2 }], // HEADLINE_1
+          },
+        },
+      },
+      segments: {
+        device: 2, // MOBILE
+        product_condition: 3, // NEW
+      },
+      metrics: {
+        clicks: 3,
+        cost_micros: 4000000,
+      },
+    };
+
+    const flat = flattenRow(row);
+    assert.equal(flat['campaign.id'], 12345);
+    assert.equal(flat['campaign.status'], 'PAUSED');
+    assert.equal(flat['campaign.advertising_channel_type'], 'SHOPPING');
+    assert.deepEqual(flat['campaign.primary_status_reasons'], ['UNKNOWN', 'CAMPAIGN_REMOVED']);
+    assert.equal(flat['ad_group_ad.status'], 'ENABLED');
+    assert.deepEqual(flat['ad_group_ad.ad.responsive_search_ad.headlines'], [
+      { text: 'Dishwasher Sale', pinned_field: 'HEADLINE_1' },
+    ]);
+    assert.equal(flat['segments.device'], 'MOBILE');
+    assert.equal(flat['segments.product_condition'], 'NEW');
+    assert.equal(flat['metrics.clicks'], 3);
+    assert.equal(flat['metrics.cost_micros'], 4000000);
   });
 });
 
@@ -149,14 +213,54 @@ describe('runGaqlQuery', () => {
 
     assert.equal(res.isError, undefined);
     assert.ok(executedQuery.includes("campaign.status != 'REMOVED'"));
-    assert.ok(executedQuery.endsWith('LIMIT 11'));
+    assert.ok(executedQuery.endsWith('LIMIT 11 PARAMETERS omit_unselected_resource_names=true'));
 
     assert.equal(res.content[0].text.includes('\n'), false);
     const parsed = JSON.parse(res.content[0].text);
     assert.equal(parsed.success, true);
+    assert.deepEqual(parsed.data.fields, ['campaign.id', 'campaign.status']);
+    assert.deepEqual(parsed.data.rows, [['1', 'ENABLED']]);
     assert.equal(parsed.metadata.customer_id, '1234567890');
     assert.equal(parsed.metadata.query_truncated, false);
     assert.equal(parsed.metadata.truncation_reason, null);
+  });
+
+  test('returns compact tabular rows with decoded enum names and union of heterogeneous row fields', async () => {
+    const deps = createMockRoutingDeps({
+      query: async () => [
+        {
+          campaign: { id: 101, status: 3, advertising_channel_type: 4 },
+          metrics: { cost_micros: 137670000 },
+        },
+        {
+          campaign: { id: 102, status: 2, advertising_channel_type: 2, name: 'Search Core' },
+          metrics: { cost_micros: 50000000 },
+        },
+      ],
+    });
+
+    const res = await runGaqlQuery(
+      {
+        customer_id: '1234567890',
+        query: 'SELECT campaign.id, campaign.status, campaign.advertising_channel_type, campaign.name, metrics.cost_micros FROM campaign',
+        limit: 10,
+      },
+      deps
+    );
+
+    assert.equal(res.isError, undefined);
+    const parsed = JSON.parse(res.content[0].text);
+    assert.deepEqual(parsed.data.fields, [
+      'campaign.id',
+      'campaign.status',
+      'campaign.advertising_channel_type',
+      'metrics.cost_micros',
+      'campaign.name',
+    ]);
+    assert.deepEqual(parsed.data.rows, [
+      [101, 'PAUSED', 'SHOPPING', 137670000, null],
+      [102, 'ENABLED', 'SEARCH', 50000000, 'Search Core'],
+    ]);
   });
 
   test('rejects non-SELECT queries as isError tool result', async () => {
@@ -330,7 +434,10 @@ describe('runGaqlQuery', () => {
       deps
     );
 
-    assert.equal(executedQuery, 'SELECT campaign.id FROM campaign LIMIT 10000');
+    assert.equal(
+      executedQuery,
+      'SELECT campaign.id FROM campaign LIMIT 10000 PARAMETERS omit_unselected_resource_names=true'
+    );
     const parsed = JSON.parse(res.content[0].text);
     assert.equal(parsed.metadata.row_count, 10000);
     assert.equal(parsed.metadata.query_truncated, true);

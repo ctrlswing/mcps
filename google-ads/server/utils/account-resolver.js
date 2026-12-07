@@ -17,10 +17,11 @@ import { normalizeCustomerId } from './validation.js';
 import { buildQuery, TEMPLATES } from './gaql-templates.js';
 import { redactSecrets } from './response-format.js';
 
-export const DEFAULT_WALK_CONCURRENCY = 4;
+export const DEFAULT_WALK_CONCURRENCY = 8;
 export const DEFAULT_CACHE_TTL_MS = 60 * 60 * 1000; // 60 minutes
 
 const CLOSED_OR_CANCELED_STATUSES = new Set(['CLOSED', 'CANCELED', 'CANCELLED']);
+const SUSPENDED_STATUS = 'SUSPENDED';
 
 /**
  * Per-credential cache entries:
@@ -82,6 +83,15 @@ export function normalizeCustomerStatus(rawStatus) {
  */
 export function isClosedOrCanceledStatus(status) {
   return CLOSED_OR_CANCELED_STATUSES.has(normalizeCustomerStatus(status));
+}
+
+/**
+ * Return true if an account status is suspended.
+ * @param {string|number} status
+ * @returns {boolean}
+ */
+export function isSuspendedStatus(status) {
+  return normalizeCustomerStatus(status) === SUSPENDED_STATUS;
 }
 
 /**
@@ -314,6 +324,7 @@ export async function discoverAccessibleHierarchies({
   credentialKey,
   listAccessibleCustomers,
   createCustomerClient,
+  preferredRootId = null,
   forceRefresh = false,
   concurrency = DEFAULT_WALK_CONCURRENCY,
   cacheTtlMs = DEFAULT_CACHE_TTL_MS,
@@ -335,21 +346,51 @@ export async function discoverAccessibleHierarchies({
 
   const hierarchies = new Map();
   const failedRoots = [];
+  // Non-manager client accounts already discovered inside an MCC hierarchy can never
+  // manage other accounts; skipping direct customer_client queries on them avoids
+  // dozens of redundant round trips on cold start while preserving full ambiguity detection.
+  const knownNonManagers = new Set();
 
-  await mapWithConcurrency(accessibleRootIds, concurrency, async (rootId) => {
-    // Reuse fresh preferred hierarchy entry if we already queried it and not forcing refresh
-    if (!forceRefresh) {
+  const recordDiscoveredNonManagers = (parentRootId, accounts) => {
+    for (const acc of accounts) {
+      if (acc.id !== parentRootId && !acc.is_manager) {
+        knownNonManagers.add(acc.id);
+      }
+    }
+  };
+
+  // Pre-seed from any fresh cached preferred hierarchies so we skip querying their
+  // non-manager child accounts immediately when falling through from Step 2 -> Step 3.
+  if (!forceRefresh) {
+    for (const rootId of accessibleRootIds) {
       const pref = cache.preferredHierarchies.get(rootId);
       if (pref && (now - pref.fetchedAt) < cacheTtlMs) {
         hierarchies.set(rootId, pref.accounts);
-        return;
+        recordDiscoveredNonManagers(rootId, pref.accounts);
       }
+    }
+  }
+
+  // Prioritize preferredRootId (when present) so its MCC hierarchy is walked first.
+  const walkOrder = [...accessibleRootIds];
+  if (preferredRootId) {
+    const idx = walkOrder.indexOf(preferredRootId);
+    if (idx > 0) {
+      walkOrder.splice(idx, 1);
+      walkOrder.unshift(preferredRootId);
+    }
+  }
+
+  await mapWithConcurrency(walkOrder, concurrency, async (rootId) => {
+    if (hierarchies.has(rootId) || knownNonManagers.has(rootId)) {
+      return;
     }
 
     try {
       const accounts = await queryHierarchy(rootId, createCustomerClient);
       hierarchies.set(rootId, accounts);
       cache.preferredHierarchies.set(rootId, { accounts, fetchedAt: Date.now() });
+      recordDiscoveredNonManagers(rootId, accounts);
     } catch (error) {
       const msg = redactSecrets(error?.message || String(error));
       failedRoots.push({
@@ -498,11 +539,15 @@ export async function resolveLoginCustomerId({
   }
 
   // Step 3 & Step 4: Wider discovery across accessible customers
+  const normalizedPreferredRoot = preferredLoginCustomerId
+    ? normalizeCustomerId(preferredLoginCustomerId, 'GOOGLE_ADS_LOGIN_CUSTOMER_ID')
+    : null;
   const evaluateDiscovery = async (refresh) => {
     const discovery = await discoverAccessibleHierarchies({
       credentialKey,
       listAccessibleCustomers,
       createCustomerClient,
+      preferredRootId: normalizedPreferredRoot,
       forceRefresh: refresh,
       concurrency,
       cacheTtlMs,

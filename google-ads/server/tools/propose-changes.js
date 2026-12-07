@@ -14,11 +14,13 @@ import {
   MAX_OPERATIONS_PER_PROPOSAL,
 } from '../utils/operation-transform.js';
 import { createProposalToken } from '../utils/proposal-token.js';
-import { buildOperationDiffs } from '../utils/impact-diff.js';
-import { buildImpactLookups } from '../utils/impact-lookups.js';
+import { mutateResourcesWithFieldMasks } from '../utils/field-mask.js';
+import { buildOperationDiffs, annotateMicrosDiffs } from '../utils/impact-diff.js';
+import { buildImpactLookups, getCachedAccountCurrencyCode } from '../utils/impact-lookups.js';
 import {
   classifyOperationReversibility,
   summarizeWorstReversibility,
+  countReversibilityLevels,
 } from '../utils/reversibility.js';
 
 /**
@@ -78,8 +80,19 @@ export const PROPOSE_CHANGES_OUTPUT_SCHEMA = {
           },
           required: ['status'],
         },
+        reversibility_counts: {
+          type: 'object',
+          properties: {
+            reversible: { type: 'integer' },
+            reversible_with_cost: { type: 'integer' },
+            irreversible: { type: 'integer' },
+            unknown: { type: 'integer' },
+          },
+          required: ['reversible', 'reversible_with_cost', 'irreversible', 'unknown'],
+        },
+        unknown_diff_count: { type: 'integer' },
       },
-      required: ['trailing_30d_spend'],
+      required: ['trailing_30d_spend', 'reversibility_counts', 'unknown_diff_count'],
     },
     operations: {
       type: 'array',
@@ -100,6 +113,7 @@ export const PROPOSE_CHANGES_OUTPUT_SCHEMA = {
                 field: { type: 'string' },
                 before: {},
                 after: {},
+                display: { type: 'string' },
               },
               required: ['field', 'before', 'after'],
             },
@@ -224,7 +238,7 @@ export async function proposeChanges(params = {}, _deps = {}) {
       },
       async (customer) => {
         resolvedCustomer = customer;
-        return customer.mutateResources(normalizedOps, {
+        return mutateResourcesWithFieldMasks(customer, normalizedOps, {
           partial_failure: partialFailure,
           validate_only: true,
         });
@@ -287,6 +301,41 @@ export async function proposeChanges(params = {}, _deps = {}) {
     const worstReversibility = summarizeWorstReversibility(
       operationSummaries.map(o => o.reversibility)
     );
+    const reversibilityCounts = countReversibilityLevels(
+      operationSummaries.map(o => o.reversibility)
+    );
+    const unknownReversibilityIndices = operationSummaries
+      .filter(o => o.reversibility.level === 'unknown')
+      .map(o => o.index);
+    const unknownDiffIndices = operationSummaries
+      .filter(o => o.diff_status === 'unknown')
+      .map(o => o.index);
+
+    // Annotate money *_micros diffs with factual account-currency display and non-blocking >=10x / <=0.1x warnings
+    const displayCurrency =
+      impactSummary.trailing_30d_spend?.currency ||
+      getCachedAccountCurrencyCode({ credentialKey, customerId });
+    const microsWarnings = annotateMicrosDiffs(operationSummaries, displayCurrency);
+
+    const unknownWarnings = [];
+    if (unknownReversibilityIndices.length > 0) {
+      unknownWarnings.push(
+        `${unknownReversibilityIndices.length} operation${unknownReversibilityIndices.length !== 1 ? 's' : ''} ` +
+        `have unknown reversibility (op index: ${unknownReversibilityIndices.join(', ')}); verify impact before applying.`
+      );
+    }
+    if (unknownDiffIndices.length > 0) {
+      unknownWarnings.push(
+        `${unknownDiffIndices.length} operation${unknownDiffIndices.length !== 1 ? 's' : ''} ` +
+        `have unknown before/after diff (op index: ${unknownDiffIndices.join(', ')}).`
+      );
+    }
+
+    const enrichedImpactSummary = {
+      ...impactSummary,
+      reversibility_counts: reversibilityCounts,
+      unknown_diff_count: unknownDiffIndices.length,
+    };
 
     // Mint HMAC token bound to normalized operations, customer_id, login_customer_id, partial_failure, expiry
     const { token, expiresAt } = createProposalToken({
@@ -299,9 +348,15 @@ export async function proposeChanges(params = {}, _deps = {}) {
       signingKey: _deps.signingKey,
     });
 
-    const warnings = [...transformWarnings, ...diffWarnings, ...lookupWarnings].map(w => redactSecrets(String(w)));
+    const warnings = [
+      ...transformWarnings,
+      ...diffWarnings,
+      ...lookupWarnings,
+      ...microsWarnings,
+      ...unknownWarnings,
+    ].map(w => redactSecrets(String(w)));
 
-    const spendSummary = impactSummary.trailing_30d_spend;
+    const spendSummary = enrichedImpactSummary.trailing_30d_spend;
     const spendPhrase = (
       (spendSummary.status === 'available' || spendSummary.status === 'partial') &&
       spendSummary.total_amount !== undefined
@@ -309,11 +364,23 @@ export async function proposeChanges(params = {}, _deps = {}) {
       ? `; 30d spend: ${spendSummary.total_amount} ${spendSummary.currency}${spendSummary.status === 'partial' ? ' (partial)' : ''}`
       : '';
 
+    const unknownPhrases = [];
+    if (unknownReversibilityIndices.length > 0) {
+      unknownPhrases.push(`${unknownReversibilityIndices.length} unknown reversibility`);
+    }
+    if (unknownDiffIndices.length > 0) {
+      unknownPhrases.push(`${unknownDiffIndices.length} unknown diff`);
+    }
+    const unknownPhrase = unknownPhrases.length > 0 ? `; ${unknownPhrases.join(', ')}` : '';
+    const microsAlertPhrase = microsWarnings.length > 0
+      ? `; WARNING: ${microsWarnings.length} large micros change${microsWarnings.length !== 1 ? 's' : ''} (>=10x or <=0.1x) — check warnings`
+      : '';
+
     const proposal = {
       status: 'PROPOSED',
       summary:
         `Validated ${normalizedOps.length} operation${normalizedOps.length !== 1 ? 's' : ''} ` +
-        `for customer ${customerId} (no changes applied; worst reversibility: ${worstReversibility}${spendPhrase}). ` +
+        `for customer ${customerId} (no changes applied; worst reversibility: ${worstReversibility}${unknownPhrase}${spendPhrase}${microsAlertPhrase}). ` +
         `Pass the exact operations and token to apply_changes before ${expiresAt}.`,
       token,
       expires_at: expiresAt,
@@ -323,7 +390,7 @@ export async function proposeChanges(params = {}, _deps = {}) {
       partial_failure: partialFailure,
       operations_count: normalizedOps.length,
       worst_reversibility: worstReversibility,
-      impact_summary: impactSummary,
+      impact_summary: enrichedImpactSummary,
       operations: operationSummaries,
       warnings,
     };

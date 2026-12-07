@@ -12,8 +12,10 @@ import {
   mapWithConcurrency,
   normalizeCustomerStatus,
   isClosedOrCanceledStatus,
+  isSuspendedStatus,
   isPermissionError,
   DEFAULT_CACHE_TTL_MS,
+  DEFAULT_WALK_CONCURRENCY,
 } from '../server/utils/account-resolver.js';
 import { listAccounts } from '../server/tools/list-accounts.js';
 import { runGaqlQuery } from '../server/tools/gaql-query.js';
@@ -590,14 +592,102 @@ describe('Utility helpers', () => {
     assert.equal(listCalls, 2);
   });
 
-  test('normalizeCustomerStatus and isClosedOrCanceledStatus handle numeric and string statuses', () => {
+  test('normalizeCustomerStatus, isClosedOrCanceledStatus, and isSuspendedStatus handle numeric and string statuses', () => {
     assert.equal(normalizeCustomerStatus(2), 'ENABLED');
     assert.equal(normalizeCustomerStatus(3), 'CANCELED');
+    assert.equal(normalizeCustomerStatus(4), 'SUSPENDED');
     assert.equal(normalizeCustomerStatus(5), 'CLOSED');
     assert.equal(isClosedOrCanceledStatus(3), true);
     assert.equal(isClosedOrCanceledStatus(5), true);
     assert.equal(isClosedOrCanceledStatus('CANCELLED'), true);
     assert.equal(isClosedOrCanceledStatus('ENABLED'), false);
+    assert.equal(isSuspendedStatus(4), true);
+    assert.equal(isSuspendedStatus('SUSPENDED'), true);
+    assert.equal(isSuspendedStatus('ENABLED'), false);
+    assert.equal(DEFAULT_WALK_CONCURRENCY, 8);
+  });
+
+  test('skips redundant customer_client queries for non-manager accounts already discovered under an MCC while preserving ambiguity detection', async () => {
+    const queriedRootIds = [];
+    const childIds = Array.from({ length: 12 }, (_, i) => String(3000000001 + i));
+
+    const deps = {
+      concurrency: 1, // deterministic sequential walk: MCC 1 runs first, then its 12 children, then MCC 2, then standalone direct
+      listAccessibleCustomers: async () => ({
+        resource_names: [
+          'customers/1000000001', // MCC 1
+          ...childIds.map(id => `customers/${id}`), // 12 non-manager clients under MCC 1
+          'customers/1000000002', // MCC 2 (also owns child 0 -> must still detect ambiguity!)
+          'customers/4000000001', // standalone direct account (not under any MCC -> must still be queried!)
+        ],
+      }),
+      createCustomerClient: (cid) => ({
+        query: async () => {
+          queriedRootIds.push(cid);
+          if (cid === '1000000001') {
+            return [
+              { customer_client: { id: '1000000001', descriptive_name: 'MCC 1', manager: true, status: 'ENABLED', level: 0 } },
+              ...childIds.map(id => ({
+                customer_client: { id, descriptive_name: `Client ${id}`, manager: false, status: 'ENABLED', level: 1 },
+              })),
+            ];
+          }
+          if (cid === '1000000002') {
+            return [
+              { customer_client: { id: '1000000002', descriptive_name: 'MCC 2', manager: true, status: 'ENABLED', level: 0 } },
+              { customer_client: { id: childIds[0], descriptive_name: `Client ${childIds[0]}`, manager: false, status: 'ENABLED', level: 1 } },
+            ];
+          }
+          return [
+            { customer_client: { id: cid, descriptive_name: `Standalone ${cid}`, manager: false, status: 'ENABLED', level: 0 } },
+          ];
+        },
+      }),
+    };
+
+    const res = await listAccounts({}, deps);
+    assert.equal(res.isError, undefined);
+    // Only queried the 2 MCCs + 1 standalone direct account (skipped all 12 redundant client root queries!)
+    assert.deepEqual(queriedRootIds, ['1000000001', '1000000002', '4000000001']);
+
+    const body = JSON.parse(res.content[0].text);
+    assert.equal(body.data.length, 13); // 12 children + 1 standalone
+    const sharedClient = body.data.find(a => a.id === childIds[0]);
+    assert.deepEqual(sharedClient.candidate_login_customer_ids, ['1000000001', '1000000002']);
+
+    // Routing for the shared client must still refuse as ambiguous
+    await assert.rejects(
+      () => resolveCustomerRouting({ customerId: childIds[0] }, deps),
+      /Ambiguous login_customer_id.*1000000001.*1000000002/
+    );
+  });
+
+  test('list_accounts omits SUSPENDED accounts by default with explicit summary/metadata counts and includes them when include_suspended_accounts=true', async () => {
+    const deps = {
+      listAccessibleCustomers: async () => ({ resource_names: ['customers/1000000001'] }),
+      createCustomerClient: () => ({
+        query: async () => [
+          { customer_client: { id: '1000000001', descriptive_name: 'Agency MCC', manager: true, status: 2, level: 0 } },
+          { customer_client: { id: '2000000001', descriptive_name: 'Active Shop', manager: false, status: 2, level: 1 } },
+          { customer_client: { id: '2000000002', descriptive_name: 'Done - Old Client', manager: false, status: 4, level: 1 } },
+          { customer_client: { id: '2000000003', descriptive_name: 'Done - Another', manager: false, status: 'SUSPENDED', level: 1 } },
+          { customer_client: { id: '2000000004', descriptive_name: 'Closed Client', manager: false, status: 5, level: 1 } },
+        ],
+      }),
+    };
+
+    const resDefault = await listAccounts({}, deps);
+    const bodyDefault = JSON.parse(resDefault.content[0].text);
+    assert.deepEqual(bodyDefault.data.map(a => a.id), ['2000000001']);
+    assert.equal(bodyDefault.metadata.suspendedExcluded, 2);
+    assert.equal(bodyDefault.metadata.closedExcluded, 1);
+    assert.match(bodyDefault.summary, /2 suspended, 1 closed\/canceled omitted/);
+
+    const resWithSuspended = await listAccounts({ include_suspended_accounts: true }, deps);
+    const bodySusp = JSON.parse(resWithSuspended.content[0].text);
+    assert.deepEqual(bodySusp.data.map(a => a.id), ['2000000001', '2000000002', '2000000003']);
+    assert.equal(bodySusp.metadata.suspendedExcluded, 0);
+    assert.equal(bodySusp.metadata.closedExcluded, 1);
   });
 
   test('mapWithConcurrency preserves input order', async () => {

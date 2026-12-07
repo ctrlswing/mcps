@@ -1,7 +1,7 @@
 /**
  * Before -> after diff engine for propose_changes.
  *
- * Supports a documented core set of 12 common Google Ads entity types.
+ * Supports a documented core set of 14 common Google Ads entity types.
  * Entities outside this set are explicitly marked diff_status: 'unknown' on update/remove.
  *
  * Guarantees:
@@ -13,6 +13,8 @@
  *   3. Update-mask semantics: partial nested object updates merge unchanged sibling fields
  *      from "before" into "after" (while empty sub-objects like manual_cpc: {} or switching
  *      oneof branches replace the branch cleanly).
+ *   4. Factual currency-unit display and non-blocking >=10x / <=0.1x magnitude warnings on
+ *      money *_micros fields (keeping raw micros intact in before/after).
  */
 
 import { enums } from 'google-ads-api';
@@ -189,13 +191,15 @@ export const CORE_DIFF_ENTITIES = {
       'campaign_criterion.keyword.text',
       'campaign_criterion.keyword.match_type',
       'campaign_criterion.location.geo_target_constant',
+      'campaign_criterion.device.type',
     ],
     enumFields: {
       status: 'CampaignCriterionStatus',
       type: 'CriterionType',
       'keyword.match_type': 'KeywordMatchType',
+      'device.type': 'Device',
     },
-    removeSummaryFields: ['campaign', 'status', 'negative', 'type', 'keyword', 'location', 'bid_modifier'],
+    removeSummaryFields: ['campaign', 'status', 'negative', 'type', 'keyword', 'location', 'device', 'bid_modifier'],
   },
 
   ad_group_ad: {
@@ -312,6 +316,79 @@ export const CORE_DIFF_ENTITIES = {
       status: 'CampaignSharedSetStatus',
     },
     removeSummaryFields: ['campaign', 'shared_set', 'status'],
+  },
+
+  shared_criterion: {
+    from: 'shared_criterion',
+    resourceNameField: 'shared_criterion.resource_name',
+    selectFields: [
+      'shared_criterion.resource_name',
+      'shared_criterion.criterion_id',
+      'shared_criterion.shared_set',
+      'shared_criterion.type',
+      'shared_criterion.negative',
+      'shared_criterion.keyword.text',
+      'shared_criterion.keyword.match_type',
+      'shared_criterion.placement.url',
+      'shared_criterion.youtube_video.video_id',
+      'shared_criterion.youtube_channel.channel_id',
+      'shared_criterion.mobile_application.app_id',
+      'shared_criterion.mobile_application.name',
+      'shared_criterion.mobile_app_category.mobile_app_category_constant',
+      'shared_criterion.brand.display_name',
+    ],
+    enumFields: {
+      type: 'CriterionType',
+      'keyword.match_type': 'KeywordMatchType',
+    },
+    removeSummaryFields: [
+      'shared_set',
+      'type',
+      'negative',
+      'keyword',
+      'placement',
+      'youtube_video',
+      'youtube_channel',
+      'mobile_application',
+      'mobile_app_category',
+      'brand',
+    ],
+  },
+
+  customer_negative_criterion: {
+    from: 'customer_negative_criterion',
+    resourceNameField: 'customer_negative_criterion.resource_name',
+    selectFields: [
+      'customer_negative_criterion.resource_name',
+      'customer_negative_criterion.id',
+      'customer_negative_criterion.type',
+      'customer_negative_criterion.negative_keyword_list.shared_set',
+      'customer_negative_criterion.placement_list.shared_set',
+      'customer_negative_criterion.placement.url',
+      'customer_negative_criterion.ip_block.ip_address',
+      'customer_negative_criterion.content_label.type',
+      'customer_negative_criterion.youtube_video.video_id',
+      'customer_negative_criterion.youtube_channel.channel_id',
+      'customer_negative_criterion.mobile_application.app_id',
+      'customer_negative_criterion.mobile_application.name',
+      'customer_negative_criterion.mobile_app_category.mobile_app_category_constant',
+    ],
+    enumFields: {
+      type: 'CriterionType',
+      'content_label.type': 'ContentLabelType',
+    },
+    removeSummaryFields: [
+      'type',
+      'negative_keyword_list',
+      'placement_list',
+      'placement',
+      'ip_block',
+      'content_label',
+      'youtube_video',
+      'youtube_channel',
+      'mobile_application',
+      'mobile_app_category',
+    ],
   },
 
   asset_group: {
@@ -708,10 +785,11 @@ export async function buildOperationDiffs(customer, normalizedOps) {
     if (operation === 'remove') {
       const changes = [];
       for (const field of spec.removeSummaryFields || []) {
-        if (beforeRecord[field] !== undefined && beforeRecord[field] !== null) {
+        const val = beforeRecord[field];
+        if (val !== undefined && val !== null && (!isPlainObject(val) || isNonEmptyObject(val))) {
           changes.push({
             field,
-            before: beforeRecord[field],
+            before: val,
             after: null,
           });
         }
@@ -790,4 +868,185 @@ export async function buildOperationDiffs(customer, normalizedOps) {
   }
 
   return { diffs, beforeRecords: recordsByResourceName, warnings };
+}
+
+// Micros fields that represent fractions/rates rather than currency amounts
+const NON_MONEY_MICROS_FIELDS = new Set([
+  'location_fraction_micros',
+  'commission_rate_micros',
+]);
+
+export const MICROS_JUMP_WARNING_RATIO = 10;
+
+function isMoneyMicrosFieldName(fieldName) {
+  if (typeof fieldName !== 'string') return false;
+  const leaf = fieldName.split('.').pop();
+  return leaf.endsWith('_micros') && !NON_MONEY_MICROS_FIELDS.has(leaf);
+}
+
+function toFiniteNumber(val) {
+  if (typeof val === 'number' && Number.isFinite(val)) return val;
+  if (typeof val === 'string' && /^-?\d+(?:\.\d+)?$/.test(val.trim())) {
+    const n = Number(val.trim());
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
+}
+
+/**
+ * Format a micros integer as a human-readable currency amount with thousands separators
+ * and at least 2 decimal places (preserving up to 6 decimals for sub-cent bids).
+ */
+export function formatMicrosAsCurrency(micros, currency = null) {
+  const units = micros / 1_000_000;
+  const fixed6 = units.toFixed(6);
+  const trimmed = fixed6.replace(/0+$/, '').replace(/\.$/, '');
+  const dotIdx = trimmed.indexOf('.');
+  let intPart;
+  let fracPart;
+  if (dotIdx === -1) {
+    intPart = trimmed;
+    fracPart = '00';
+  } else {
+    intPart = trimmed.slice(0, dotIdx);
+    fracPart = trimmed.slice(dotIdx + 1).padEnd(2, '0');
+  }
+  const withCommas = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  const unitLabel = currency ? ` ${currency}` : ' (account currency)';
+  return `${withCommas}.${fracPart}${unitLabel}`;
+}
+
+function formatRatioMultiplier(ratio) {
+  if (!Number.isFinite(ratio) || ratio <= 0) return null;
+  if (ratio >= 100) return String(Math.round(ratio));
+  if (ratio >= 10) return Number(ratio.toFixed(1)).toString();
+  if (ratio >= 1) return Number(ratio.toFixed(2)).toString();
+  return Number(ratio.toPrecision(2)).toString();
+}
+
+function describeMicrosTransition(beforeNum, afterNum, currency, operation) {
+  if (beforeNum === null && afterNum !== null) {
+    return formatMicrosAsCurrency(afterNum, currency);
+  }
+  if (beforeNum !== null && afterNum === null) {
+    return operation === 'remove'
+      ? `${formatMicrosAsCurrency(beforeNum, currency)} -> removed`
+      : `${formatMicrosAsCurrency(beforeNum, currency)} -> unset`;
+  }
+  if (beforeNum !== null && afterNum !== null) {
+    const beforeStr = formatMicrosAsCurrency(beforeNum, currency);
+    const afterStr = formatMicrosAsCurrency(afterNum, currency);
+    let deltaSuffix = '';
+    if (beforeNum > 0 && afterNum > 0 && beforeNum !== afterNum) {
+      const ratio = afterNum / beforeNum;
+      if (ratio >= 2 || ratio <= 0.5) {
+        deltaSuffix = ` (${formatRatioMultiplier(ratio)}x)`;
+      } else {
+        const pct = Math.round((ratio - 1) * 100);
+        deltaSuffix = ` (${pct > 0 ? '+' : ''}${pct}%)`;
+      }
+    }
+    return `${beforeStr} -> ${afterStr}${deltaSuffix}`;
+  }
+  return null;
+}
+
+function collectNestedMoneyMicrosPaths(obj, prefix = '', out = new Map()) {
+  if (!isPlainObject(obj)) return out;
+  for (const [k, v] of Object.entries(obj)) {
+    const path = prefix ? `${prefix}.${k}` : k;
+    if (isPlainObject(v)) {
+      collectNestedMoneyMicrosPaths(v, path, out);
+    } else if (isMoneyMicrosFieldName(k)) {
+      const num = toFiniteNumber(v);
+      if (num !== null) out.set(path, num);
+    }
+  }
+  return out;
+}
+
+/**
+ * Annotate money *_micros changes in operation diffs with factual account-currency display
+ * strings (keeping raw micros in before/after) and emit non-blocking factual warnings
+ * whenever any money *_micros field jumps >= 10x or drops <= 0.1x.
+ *
+ * @param {Array<Object>} operationSummaries
+ * @param {string|null} currency
+ * @returns {string[]} Factual magnitude warnings
+ */
+export function annotateMicrosDiffs(operationSummaries, currency = null) {
+  const warnings = [];
+
+  for (const opSummary of operationSummaries) {
+    if (!Array.isArray(opSummary?.changes)) continue;
+
+    for (const change of opSummary.changes) {
+      if (isMoneyMicrosFieldName(change.field)) {
+        const beforeNum = toFiniteNumber(change.before);
+        const afterNum = toFiniteNumber(change.after);
+        const display = describeMicrosTransition(beforeNum, afterNum, currency, opSummary.operation);
+        if (display) {
+          change.display = display;
+        }
+        if (beforeNum !== null && afterNum !== null && beforeNum > 0 && afterNum > 0) {
+          const ratio = afterNum / beforeNum;
+          if (ratio >= MICROS_JUMP_WARNING_RATIO) {
+            warnings.push(
+              `Operation ${opSummary.index} (${opSummary.entity}.${change.field}): ` +
+              `${formatRatioMultiplier(ratio)}x increase (${formatMicrosAsCurrency(beforeNum, currency)} -> ${formatMicrosAsCurrency(afterNum, currency)}; ` +
+              `raw micros ${beforeNum} -> ${afterNum}). Verify micros units (1 unit = 1,000,000 micros).`
+            );
+          } else if (ratio <= 1 / MICROS_JUMP_WARNING_RATIO) {
+            const dropFactor = formatRatioMultiplier(beforeNum / afterNum);
+            warnings.push(
+              `Operation ${opSummary.index} (${opSummary.entity}.${change.field}): ` +
+              `${dropFactor}x decrease (${formatMicrosAsCurrency(beforeNum, currency)} -> ${formatMicrosAsCurrency(afterNum, currency)}; ` +
+              `raw micros ${beforeNum} -> ${afterNum}). Verify micros units (1 unit = 1,000,000 micros).`
+            );
+          }
+        }
+        continue;
+      }
+
+      // Also annotate money *_micros fields nested inside objects (e.g. bidding_strategy oneof)
+      if (isPlainObject(change.before) || isPlainObject(change.after)) {
+        const beforeMicros = collectNestedMoneyMicrosPaths(change.before);
+        const afterMicros = collectNestedMoneyMicrosPaths(change.after);
+        const allPaths = new Set([...beforeMicros.keys(), ...afterMicros.keys()]);
+        if (allPaths.size === 0) continue;
+
+        const parts = [];
+        for (const path of allPaths) {
+          const bNum = beforeMicros.has(path) ? beforeMicros.get(path) : null;
+          const aNum = afterMicros.has(path) ? afterMicros.get(path) : null;
+          const desc = describeMicrosTransition(bNum, aNum, currency, opSummary.operation);
+          if (desc) {
+            parts.push(`${path}: ${desc}`);
+          }
+          if (bNum !== null && aNum !== null && bNum > 0 && aNum > 0) {
+            const ratio = aNum / bNum;
+            if (ratio >= MICROS_JUMP_WARNING_RATIO) {
+              warnings.push(
+                `Operation ${opSummary.index} (${opSummary.entity}.${path}): ` +
+                `${formatRatioMultiplier(ratio)}x increase (${formatMicrosAsCurrency(bNum, currency)} -> ${formatMicrosAsCurrency(aNum, currency)}; ` +
+                `raw micros ${bNum} -> ${aNum}). Verify micros units (1 unit = 1,000,000 micros).`
+              );
+            } else if (ratio <= 1 / MICROS_JUMP_WARNING_RATIO) {
+              const dropFactor = formatRatioMultiplier(bNum / aNum);
+              warnings.push(
+                `Operation ${opSummary.index} (${opSummary.entity}.${path}): ` +
+                `${dropFactor}x decrease (${formatMicrosAsCurrency(bNum, currency)} -> ${formatMicrosAsCurrency(aNum, currency)}; ` +
+                `raw micros ${bNum} -> ${aNum}). Verify micros units (1 unit = 1,000,000 micros).`
+              );
+            }
+          }
+        }
+        if (parts.length > 0) {
+          change.display = parts.join('; ');
+        }
+      }
+    }
+  }
+
+  return warnings;
 }

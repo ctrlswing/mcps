@@ -350,10 +350,20 @@ export async function discoverAccounts({ credentials, forceRefresh = false } = {
     return client.listAccessibleCustomers(creds.refresh_token);
   });
 
+  let preferredRootId = null;
+  if (creds.preferred_login_customer_id) {
+    try {
+      preferredRootId = normalizeCustomerId(creds.preferred_login_customer_id, 'GOOGLE_ADS_LOGIN_CUSTOMER_ID');
+    } catch {
+      preferredRootId = null;
+    }
+  }
+
   return discoverAccessibleHierarchies({
     credentialKey,
     listAccessibleCustomers: listAccessible,
     createCustomerClient: createClientForResolver,
+    preferredRootId,
     forceRefresh,
     concurrency: deps.concurrency,
     cacheTtlMs: deps.cacheTtlMs,
