@@ -30,7 +30,10 @@ import {
 } from '../server/tools/propose-changes.js';
 import { clearImpactLookupCache } from '../server/utils/impact-lookups.js';
 import { applyChanges } from '../server/tools/apply-changes.js';
-import { MAX_OPERATIONS_PER_PROPOSAL } from '../server/utils/operation-transform.js';
+import {
+  MAX_OPERATIONS_PER_PROPOSAL,
+  normalizeOperations,
+} from '../server/utils/operation-transform.js';
 import { getTools } from '../server/tools/definitions.js';
 import { handleToolCall } from '../server/index.js';
 import { initializeGoogleAdsClient, clearAuthCaches } from '../server/auth.js';
@@ -1394,5 +1397,192 @@ describe('Live-test regression fixes (field masks, micros display/warnings, unkn
       after: null,
     });
     assert.equal(op1.changes.find(c => c.field === 'placement'), undefined);
+  });
+
+  test('empty bidding sub-objects like manual_cpc: {} do not add unselectable parent fields to before-state SELECT queries', async () => {
+    const campRn = 'customers/1234567890/campaigns/555';
+    const seenQueries = [];
+    const mockCustomer = {
+      mutateResources: async () => ({ mutate_operation_responses: [], partial_failure_error: null }),
+      query: async (q) => {
+        seenQueries.push(q);
+        if (q.includes('customer.currency_code')) return [{ customer: { currency_code: 'USD' } }];
+        if (q.includes('FROM campaign') && q.includes('WHERE campaign.resource_name IN')) {
+          // Simulate Google Ads rejecting unselectable parent fields like campaign.manual_cpc
+          if (/(?:SELECT|,)\s*campaign\.manual_cpc(?:\s*,|\s+FROM)/.test(q)) {
+            throw new Error('Unrecognized field campaign.manual_cpc');
+          }
+          return [{
+            campaign: {
+              resource_name: campRn,
+              name: 'Search Campaign',
+              status: enums.CampaignStatus.ENABLED,
+              bidding_strategy_type: enums.BiddingStrategyType.TARGET_CPA,
+              target_cpa: { target_cpa_micros: 15_000_000 },
+              tracking_url_template: 'https://old.example.com/{lpurl}',
+            },
+          }];
+        }
+        return [];
+      },
+    };
+    const deps = { ...createMockRoutingDeps(mockCustomer), signingKey: 'empty-subobj-select-key' };
+
+    const prop = await proposeChanges(
+      {
+        customer_id: '1234567890',
+        operations: [{
+          entity: 'campaign',
+          operation: 'update',
+          resource: {
+            resource_name: campRn,
+            manual_cpc: {},
+            tracking_url_template: 'https://new.example.com/{lpurl}',
+          },
+        }],
+      },
+      deps
+    );
+
+    assert.equal(prop.isError, undefined);
+    const sc = prop.structuredContent;
+    const beforeQueries = seenQueries.filter(q => q.includes('FROM campaign') && !q.includes('LAST_30_DAYS'));
+    assert.equal(beforeQueries.length, 1, 'Should succeed in 1 query without fallback');
+    assert.equal(sc.warnings.some(w => /Extended before-state fields/i.test(w)), false);
+    assert.equal(sc.operations[0].diff_status, 'known');
+    assert.deepEqual(
+      sc.operations[0].changes.find(c => c.field === 'tracking_url_template'),
+      {
+        field: 'tracking_url_template',
+        before: 'https://old.example.com/{lpurl}',
+        after: 'https://new.example.com/{lpurl}',
+      }
+    );
+  });
+
+  test('partial nested-object update marks unread extra leaves unknown instead of reporting diff_status=known', async () => {
+    const campRn = 'customers/1234567890/campaigns/556';
+    const mockCustomer = {
+      mutateResources: async () => ({ mutate_operation_responses: [], partial_failure_error: null }),
+      query: async (q) => {
+        if (q.includes('customer.currency_code')) return [{ customer: { currency_code: 'USD' } }];
+        if (q.includes('FROM campaign') && q.includes('WHERE campaign.resource_name IN')) {
+          if (q.includes('campaign.network_settings.target_partner_search_network')) {
+            throw new Error('Field not selectable');
+          }
+          return [{
+            campaign: {
+              resource_name: campRn,
+              name: 'Search Campaign',
+              status: enums.CampaignStatus.ENABLED,
+              network_settings: {
+                target_google_search: true,
+                target_search_network: true,
+                target_content_network: false,
+              },
+            },
+          }];
+        }
+        return [];
+      },
+    };
+    const deps = { ...createMockRoutingDeps(mockCustomer), signingKey: 'nested-unread-key' };
+
+    const prop = await proposeChanges(
+      {
+        customer_id: '1234567890',
+        operations: [{
+          entity: 'campaign',
+          operation: 'update',
+          resource: {
+            resource_name: campRn,
+            network_settings: {
+              target_google_search: false,
+              target_partner_search_network: true,
+            },
+          },
+        }],
+      },
+      deps
+    );
+
+    assert.equal(prop.isError, undefined);
+    const op = prop.structuredContent.operations[0];
+    assert.equal(op.diff_status, 'unknown');
+    assert.match(op.diff_reason, /network_settings\.target_partner_search_network/);
+    const nsChange = op.changes.find(c => c.field === 'network_settings');
+    assert.equal(nsChange.before.target_google_search, true);
+    assert.equal(nsChange.before.target_partner_search_network, 'unknown');
+    assert.equal(nsChange.after.target_google_search, false);
+    assert.equal(nsChange.after.target_partner_search_network, true);
+  });
+
+  test('reversibility preserves irreversible > unknown > reversible_with_cost on single-operation mixed updates', () => {
+    // Mixed reversible_with_cost + unclassified field MUST return 'unknown' (not hide behind reversible_with_cost)
+    const mixedCases = [
+      {
+        entity: 'campaign',
+        operation: 'update',
+        resource: { resource_name: 'customers/1/campaigns/2', campaign_budget: 'customers/1/campaignBudgets/3', some_unclassified_flag: true },
+      },
+      {
+        entity: 'campaign',
+        operation: 'update',
+        resource: { resource_name: 'customers/1/campaigns/2', manual_cpc: {}, some_unclassified_flag: true },
+      },
+      {
+        entity: 'campaign_budget',
+        operation: 'update',
+        resource: { resource_name: 'customers/1/campaignBudgets/2', amount_micros: 50_000_000, some_unclassified_flag: true },
+      },
+      {
+        entity: 'ad_group',
+        operation: 'update',
+        resource: { resource_name: 'customers/1/adGroups/2', target_cpa_micros: 5_000_000, some_unclassified_flag: true },
+      },
+      {
+        entity: 'bidding_strategy',
+        operation: 'update',
+        resource: { resource_name: 'customers/1/biddingStrategies/2', target_cpa: { target_cpa_micros: 5_000_000 }, some_unclassified_flag: true },
+      },
+      {
+        entity: 'asset_group',
+        operation: 'update',
+        resource: { resource_name: 'customers/1/assetGroups/2', final_urls: ['https://example.com'], some_unclassified_flag: true },
+      },
+      {
+        entity: 'conversion_action',
+        operation: 'update',
+        resource: { resource_name: 'customers/1/conversionActions/2', status: 'HIDDEN', some_unclassified_flag: true },
+      },
+    ];
+    for (const op of mixedCases) {
+      const result = classifyOperationReversibility(op);
+      assert.equal(result.level, 'unknown', `Expected unknown for ${op.entity}, got ${result.level}`);
+      assert.match(result.reason, /some_unclassified_flag/);
+    }
+
+    // Irreversible + unclassified field MUST still remain 'irreversible'
+    const irrevMixed = classifyOperationReversibility({
+      entity: 'campaign_budget',
+      operation: 'update',
+      resource: { resource_name: 'customers/1/campaignBudgets/2', explicitly_shared: true, some_unclassified_flag: true },
+    });
+    assert.equal(irrevMixed.level, 'irreversible');
+  });
+
+  test('normalizeOperations rejects malformed resource types in Opteo format', () => {
+    assert.throws(
+      () => normalizeOperations([{ entity: 'campaign', operation: 'update', resource: null }]),
+      /'update' resource must be an object/
+    );
+    assert.throws(
+      () => normalizeOperations([{ entity: 'campaign', operation: 'create', resource: 'not-an-object' }]),
+      /'create' resource must be an object/
+    );
+    assert.throws(
+      () => normalizeOperations([{ entity: 'campaign', operation: 'remove', resource: {} }]),
+      /'remove' resource must be a non-empty resource_name string/
+    );
   });
 });

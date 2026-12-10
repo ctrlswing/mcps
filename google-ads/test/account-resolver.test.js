@@ -697,4 +697,40 @@ describe('Utility helpers', () => {
     });
     assert.deepEqual(out, [30, 10, 20]);
   });
+
+  test('failed forceRefresh evicts previously cached preferredHierarchies entry for the failed root', async () => {
+    let revokeMcc = false;
+    const deps = {
+      listAccessibleCustomers: async () => ({ resource_names: ['customers/1000000001'] }),
+      createCustomerClient: () => ({
+        query: async () => {
+          if (revokeMcc) {
+            const err = new Error('USER_PERMISSION_DENIED');
+            err.code = 7;
+            throw err;
+          }
+          return [
+            { customer_client: { id: '1000000001', descriptive_name: 'Agency MCC', manager: true, status: 'ENABLED', level: 0 } },
+            { customer_client: { id: '2000000001', descriptive_name: 'Client A', manager: false, status: 'ENABLED', level: 1 } },
+          ];
+        },
+      }),
+    };
+
+    // 1. Initial discovery caches MCC 1000000001 in preferredHierarchies
+    const first = await listAccounts({}, deps);
+    assert.equal(JSON.parse(first.content[0].text).data.length, 1);
+
+    // 2. Access is revoked and user forces refresh via list_accounts({ refresh: true })
+    revokeMcc = true;
+    await listAccounts({ refresh: true }, deps);
+
+    // 3. Subsequent routing with preferred GOOGLE_ADS_LOGIN_CUSTOMER_ID=1000000001 must NOT
+    // serve stale cached preferredHierarchies; it must re-query and fail with PERMISSION_DENIED.
+    process.env.GOOGLE_ADS_LOGIN_CUSTOMER_ID = '1000000001';
+    await assert.rejects(
+      () => resolveCustomerRouting({ customerId: '2000000001' }, deps),
+      /Permission denied while checking preferred GOOGLE_ADS_LOGIN_CUSTOMER_ID 1000000001/
+    );
+  });
 });

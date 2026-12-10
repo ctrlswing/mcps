@@ -136,15 +136,23 @@ function touchedFields(resource) {
   return Object.keys(resource).filter(k => k !== 'resource_name' && resource[k] !== undefined);
 }
 
-function classifyRemainingFields(fields, safeSet, entityName) {
-  const unknownFields = fields.filter(f => !safeSet.has(f));
+function findUnknownFields(fields, ...knownSets) {
+  return fields.filter(f => !knownSets.some(set => set.has(f)));
+}
+
+function classifyUnknownFields(fields, entityName, ...knownSets) {
+  const unknownFields = findUnknownFields(fields, ...knownSets);
   if (unknownFields.length > 0) {
     return {
       level: 'unknown',
       reason: `Unclassified update field(s) on ${entityName}: ${unknownFields.join(', ')}.`,
     };
   }
-  return { level: 'reversible', reason: null };
+  return null;
+}
+
+function classifyRemainingFields(fields, safeSet, entityName) {
+  return classifyUnknownFields(fields, entityName, safeSet) || { level: 'reversible', reason: null };
 }
 
 /**
@@ -186,6 +194,16 @@ export const REVERSIBILITY_TABLE = {
       };
     }
     const fields = touchedFields(resource);
+    const unknown = classifyUnknownFields(
+      fields,
+      'campaign',
+      CAMPAIGN_SAFE_UPDATE_FIELDS,
+      CAMPAIGN_COST_UPDATE_FIELDS,
+      BIDDING_STRATEGY_FIELDS,
+      new Set(['campaign_budget'])
+    );
+    if (unknown) return unknown;
+
     const touchedBidding = fields.filter(f => BIDDING_STRATEGY_FIELDS.has(f));
     if (touchedBidding.length > 0) {
       if (isSameCampaignBiddingBranch(touchedBidding, beforeRecord)) {
@@ -215,7 +233,7 @@ export const REVERSIBILITY_TABLE = {
         reason: 'Changing campaign network, targeting, or expansion settings can alter traffic mix and bidding calibration.',
       };
     }
-    return classifyRemainingFields(fields, CAMPAIGN_SAFE_UPDATE_FIELDS, 'campaign');
+    return { level: 'reversible', reason: null };
   },
 
   campaign_budget(operation, resource) {
@@ -237,13 +255,21 @@ export const REVERSIBILITY_TABLE = {
         reason: 'Converting a campaign budget to explicitly_shared=true is permanent; a shared campaign budget can never become non-shared.',
       };
     }
+    const unknown = classifyUnknownFields(
+      fields,
+      'campaign_budget',
+      BUDGET_SAFE_UPDATE_FIELDS,
+      BUDGET_COST_UPDATE_FIELDS
+    );
+    if (unknown) return unknown;
+
     if (fields.some(f => BUDGET_COST_UPDATE_FIELDS.has(f))) {
       return {
         level: 'reversible_with_cost',
         reason: 'Budget changes can be reverted, but spend accrued while active cannot be recovered and large shifts may trigger Smart Bidding recalibration and pacing changes.',
       };
     }
-    return classifyRemainingFields(fields, BUDGET_SAFE_UPDATE_FIELDS, 'campaign_budget');
+    return { level: 'reversible', reason: null };
   },
 
   ad_group(operation, resource) {
@@ -260,13 +286,21 @@ export const REVERSIBILITY_TABLE = {
       };
     }
     const fields = touchedFields(resource);
+    const unknown = classifyUnknownFields(
+      fields,
+      'ad_group',
+      AD_GROUP_SAFE_UPDATE_FIELDS,
+      new Set(['target_cpa_micros', 'target_roas'])
+    );
+    if (unknown) return unknown;
+
     if (fields.includes('target_cpa_micros') || fields.includes('target_roas')) {
       return {
         level: 'reversible_with_cost',
         reason: 'Adjusting ad group Smart Bidding targets can be reverted, though large shifts may affect pacing and bidding recalibration.',
       };
     }
-    return classifyRemainingFields(fields, AD_GROUP_SAFE_UPDATE_FIELDS, 'ad_group');
+    return { level: 'reversible', reason: null };
   },
 
   ad_group_criterion(operation, resource) {
@@ -335,6 +369,15 @@ export const REVERSIBILITY_TABLE = {
       return { level: 'reversible', reason: null };
     }
     const fields = touchedFields(resource);
+    const unknown = classifyUnknownFields(
+      fields,
+      'bidding_strategy',
+      BIDDING_STRATEGY_SAFE_UPDATE_FIELDS,
+      PORTFOLIO_SCHEME_FIELDS,
+      new Set(['aligned_campaign_budget_id'])
+    );
+    if (unknown) return unknown;
+
     if (fields.some(f => PORTFOLIO_SCHEME_FIELDS.has(f))) {
       return {
         level: 'reversible_with_cost',
@@ -349,7 +392,7 @@ export const REVERSIBILITY_TABLE = {
         reason: 'Aligning a portfolio bidding strategy with a shared campaign budget constrains future campaign assignments.',
       };
     }
-    return classifyRemainingFields(fields, BIDDING_STRATEGY_SAFE_UPDATE_FIELDS, 'bidding_strategy');
+    return { level: 'reversible', reason: null };
   },
 
   shared_set(operation, resource) {
@@ -399,13 +442,21 @@ export const REVERSIBILITY_TABLE = {
       };
     }
     const fields = touchedFields(resource);
+    const unknown = classifyUnknownFields(
+      fields,
+      'asset_group',
+      ASSET_GROUP_SAFE_UPDATE_FIELDS,
+      ASSET_GROUP_COST_UPDATE_FIELDS
+    );
+    if (unknown) return unknown;
+
     if (fields.some(f => ASSET_GROUP_COST_UPDATE_FIELDS.has(f))) {
       return {
         level: 'reversible_with_cost',
         reason: 'Changing asset group URLs triggers ad re-review and may affect Performance Max learning.',
       };
     }
-    return classifyRemainingFields(fields, ASSET_GROUP_SAFE_UPDATE_FIELDS, 'asset_group');
+    return { level: 'reversible', reason: null };
   },
 
   asset(operation) {
@@ -469,7 +520,7 @@ export const REVERSIBILITY_TABLE = {
     // ConversionActionStatus: ENABLED=2, REMOVED=3, HIDDEN=4.
     // Per Google Ads docs, removed/hidden conversion actions CAN be re-enabled,
     // but conversions are not accrued while disabled and cannot be retroactively recovered.
-    if (operation === 'remove' || (operation === 'update' && (status === 'REMOVED' || status === 'HIDDEN'))) {
+    if (operation === 'remove') {
       return {
         level: 'reversible_with_cost',
         reason:
@@ -484,13 +535,29 @@ export const REVERSIBILITY_TABLE = {
       };
     }
     const fields = touchedFields(resource);
+    const unknown = classifyUnknownFields(
+      fields,
+      'conversion_action',
+      CONVERSION_ACTION_SAFE_UPDATE_FIELDS,
+      CONVERSION_SIGNAL_FIELDS
+    );
+    if (unknown) return unknown;
+
+    if (status === 'REMOVED' || status === 'HIDDEN') {
+      return {
+        level: 'reversible_with_cost',
+        reason:
+          'Removed or hidden conversion actions can be re-enabled later, but conversions are not recorded while disabled ' +
+          'and cannot be retroactively recovered for Smart Bidding.',
+      };
+    }
     if (fields.some(f => CONVERSION_SIGNAL_FIELDS.has(f))) {
       return {
         level: 'reversible_with_cost',
         reason: 'Changing conversion tracking or primary-goal settings alters Smart Bidding signals and cannot retroactively recompute past conversions.',
       };
     }
-    return classifyRemainingFields(fields, CONVERSION_ACTION_SAFE_UPDATE_FIELDS, 'conversion_action');
+    return { level: 'reversible', reason: null };
   },
 
   label(operation) {

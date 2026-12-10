@@ -606,14 +606,46 @@ function isLeafPathSelected(leafPath, selectedRelativePaths) {
 }
 
 /**
- * Check whether every leaf path of a top-level field touched by an update was selected.
+ * Check whether a relative dotted path exists with a defined value on an object.
  */
-function isFieldFullySelected(field, afterVal, selectedRelativePaths) {
-  if (isPlainObject(afterVal)) {
-    const leafPaths = collectTouchedLeafPaths({ [field]: afterVal });
-    return leafPaths.every(lp => isLeafPathSelected(lp, selectedRelativePaths));
+function hasNestedPath(obj, relativePath) {
+  let cursor = obj;
+  for (const part of relativePath.split('.')) {
+    if (!cursor || typeof cursor !== 'object' || cursor[part] === undefined) {
+      return false;
+    }
+    cursor = cursor[part];
   }
-  return isLeafPathSelected(field, selectedRelativePaths);
+  return true;
+}
+
+/**
+ * Mark an unread nested leaf path as 'unknown' inside a cloned before-state object.
+ */
+function setNestedUnknown(obj, relativePath) {
+  const parts = relativePath.split('.');
+  let cursor = obj;
+  for (let i = 0; i < parts.length - 1; i++) {
+    const p = parts[i];
+    if (!isPlainObject(cursor[p])) {
+      cursor[p] = {};
+    }
+    cursor = cursor[p];
+  }
+  cursor[parts[parts.length - 1]] = 'unknown';
+}
+
+/**
+ * Return any touched leaf paths on a top-level field that were neither selected
+ * in the GAQL before-state query nor already present on beforeRecord.
+ */
+function getUnreadLeafPaths(field, afterVal, beforeRecord, selectedRelativePaths) {
+  const leafPaths = isPlainObject(afterVal)
+    ? collectTouchedLeafPaths({ [field]: afterVal })
+    : [field];
+  return leafPaths.filter(
+    lp => !isLeafPathSelected(lp, selectedRelativePaths) && !hasNestedPath(beforeRecord, lp)
+  );
 }
 
 /**
@@ -657,7 +689,12 @@ async function fetchBeforeStates(customer, normalizedOps) {
       for (const leaf of touchedLeaves) {
         if (!SAFE_GAQL_FIELD_PATH_RE.test(leaf)) continue;
         const qualified = `${spec.from}.${leaf}`;
-        if (!baseSet.has(qualified)) {
+        const childPrefix = `${qualified}.`;
+        // Skip fields already in baseSet AND parent messages whose leaf subfields are
+        // already projected in spec.selectFields (e.g. empty bidding sub-objects like
+        // manual_cpc: {} where campaign.manual_cpc is not a selectable GAQL field).
+        const coveredByBaseChildren = spec.selectFields.some(sf => sf.startsWith(childPrefix));
+        if (!baseSet.has(qualified) && !coveredByBaseChildren) {
           extraPathsByEntity.get(op.entity).add(qualified);
         }
       }
@@ -828,14 +865,37 @@ export async function buildOperationDiffs(customer, normalizedOps) {
     for (const [field, afterVal] of Object.entries(normalizedAfter)) {
       if (handledFields.has(field) || afterVal === undefined) continue;
 
-      const selected = isFieldFullySelected(field, afterVal, selectedRelativePaths);
-      if (!selected && beforeRecord[field] === undefined) {
-        unreadFields.push(field);
-        changes.push({
-          field,
-          before: 'unknown',
-          after: sanitizeDiffValue(afterVal),
-        });
+      const unreadLeaves = getUnreadLeafPaths(field, afterVal, beforeRecord, selectedRelativePaths);
+      if (unreadLeaves.length > 0) {
+        if (beforeRecord[field] === undefined) {
+          unreadFields.push(field);
+          changes.push({
+            field,
+            before: 'unknown',
+            after: sanitizeDiffValue(afterVal),
+          });
+        } else {
+          unreadFields.push(...unreadLeaves);
+          const beforeVal = isPlainObject(beforeRecord[field])
+            ? structuredClone(beforeRecord[field])
+            : beforeRecord[field];
+          if (isPlainObject(beforeVal)) {
+            for (const lp of unreadLeaves) {
+              const subPath = lp.startsWith(`${field}.`) ? lp.slice(field.length + 1) : null;
+              if (subPath) {
+                setNestedUnknown(beforeVal, subPath);
+              }
+            }
+          }
+          const mergedAfter = isPlainObject(beforeRecord[field]) && isPlainObject(afterVal)
+            ? mergeNestedAfterWithBefore(beforeRecord[field], afterVal)
+            : afterVal;
+          changes.push({
+            field,
+            before: beforeVal,
+            after: sanitizeDiffValue(mergedAfter),
+          });
+        }
         continue;
       }
 

@@ -421,6 +421,19 @@ export function normalizeOperations(operations, { maxOperations } = {}) {
         throw new Error(`Operation ${i}: Invalid operation "${operationType}". Expected create, update, or remove.`);
       }
 
+      if (operationType === 'remove') {
+        const rn = typeof op.resource === 'string'
+          ? op.resource
+          : (op.resource && typeof op.resource === 'object' && !Array.isArray(op.resource)
+            ? op.resource.resource_name
+            : null);
+        if (typeof rn !== 'string' || !rn.trim()) {
+          throw new Error(`Operation ${i}: 'remove' resource must be a non-empty resource_name string`);
+        }
+      } else if (!op.resource || typeof op.resource !== 'object' || Array.isArray(op.resource)) {
+        throw new Error(`Operation ${i}: '${operationType}' resource must be an object`);
+      }
+
       const normalizedOp = {
         ...op,
         operation: operationType,

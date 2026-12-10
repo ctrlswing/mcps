@@ -204,17 +204,23 @@ function computeProposalSpendTotal(coverages) {
   }
 
   // 2. Union all campaign-level scopes (campaigns, shared budgets, portfolios, shared lists/assets/asset sets)
+  // Populate explicit campaignCosts across all coverages before registering 0-spend covered campaigns
+  // so a 0-spend placeholder from one coverage can never mask real spend from another.
   const unionCampaignCosts = new Map(); // campaignRn -> cost_micros
   let hasCampaignScopes = false;
   for (const cov of coverages) {
     if (cov.level !== 'campaigns') continue;
     hasCampaignScopes = true;
     for (const [cRn, micros] of cov.campaignCosts.entries()) {
-      if (!unionCampaignCosts.has(cRn)) {
+      const prev = unionCampaignCosts.get(cRn);
+      if (prev === undefined || micros > prev) {
         unionCampaignCosts.set(cRn, micros);
       }
     }
-    // Also ensure 0-spend campaigns in covered set are registered as covered for subsumption
+  }
+  for (const cov of coverages) {
+    if (cov.level !== 'campaigns') continue;
+    // Ensure 0-spend campaigns in covered set are registered as covered for subsumption
     for (const cRn of cov.campaignRns) {
       if (!unionCampaignCosts.has(cRn)) {
         unionCampaignCosts.set(cRn, 0);
@@ -301,9 +307,13 @@ function computeProposalSpendTotal(coverages) {
   for (const cov of coverages) {
     if (cov.level !== 'ad') continue;
     const hasParentInfo = cov.parentCampaignRns.size > 0 || cov.parentAdGroupRns.size > 0;
-    const allSubsumed = hasParentInfo &&
-      [...cov.parentCampaignRns].every(cRn => unionCampaignCosts.has(cRn)) &&
-      (cov.parentCampaignRns.size > 0 || [...cov.parentAdGroupRns].every(agRn => uncoveredAdGroups.has(agRn)));
+    const subsumedByCampaigns =
+      cov.parentCampaignRns.size > 0 &&
+      [...cov.parentCampaignRns].every(cRn => unionCampaignCosts.has(cRn));
+    const subsumedByAdGroups =
+      cov.parentAdGroupRns.size > 0 &&
+      [...cov.parentAdGroupRns].every(agRn => uncoveredAdGroups.has(agRn));
+    const allSubsumed = hasParentInfo && (subsumedByCampaigns || subsumedByAdGroups);
     if (allSubsumed) {
       continue;
     }

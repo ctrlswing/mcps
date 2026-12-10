@@ -392,6 +392,8 @@ export async function discoverAccessibleHierarchies({
       cache.preferredHierarchies.set(rootId, { accounts, fetchedAt: Date.now() });
       recordDiscoveredNonManagers(rootId, accounts);
     } catch (error) {
+      // Evict any previously cached hierarchy for this root so failed refreshes never leave stale data
+      cache.preferredHierarchies.delete(rootId);
       const msg = redactSecrets(error?.message || String(error));
       failedRoots.push({
         id: rootId,

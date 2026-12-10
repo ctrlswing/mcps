@@ -798,4 +798,62 @@ describe('Graceful degradation and propose_changes integration', () => {
       assert.match(opOut.trailing_30d_spend.reason, /metadata/i);
     }
   });
+
+  test('0-spend campaign placeholder in one coverage does not overwrite real spend from another coverage, and ad_group subsumes its standalone ad', async () => {
+    const budgetRn = 'customers/1234567890/campaignBudgets/77';
+    const camp1Rn = 'customers/1234567890/campaigns/11';
+    const camp2Rn = 'customers/1234567890/campaigns/22';
+    const agRn = 'customers/1234567890/adGroups/33';
+    const adRn = 'customers/1234567890/ads/44';
+
+    // Case 1: budget links [camp1, camp2] where budget spend query only returns camp1 ($100),
+    // while direct campaign spend query returns camp2 ($50). Combined total must be $150, not $100.
+    const { customer: cust1 } = createQueryMock([
+      [/SELECT customer\.currency_code FROM customer/, () => [{ customer: { currency_code: 'USD' } }]],
+      [/FROM campaign WHERE campaign\.campaign_budget IN.*(?!LAST_30_DAYS)/, (q) => {
+        if (q.includes('LAST_30_DAYS')) {
+          return [{ campaign: { resource_name: camp1Rn, name: 'C1', campaign_budget: budgetRn }, metrics: { cost_micros: 100_000_000 } }];
+        }
+        return [
+          { campaign: { resource_name: camp1Rn, id: '11', name: 'C1', status: 'ENABLED', campaign_budget: budgetRn } },
+          { campaign: { resource_name: camp2Rn, id: '22', name: 'C2', status: 'ENABLED', campaign_budget: budgetRn } },
+        ];
+      }],
+      [/FROM campaign WHERE campaign\.resource_name IN.*LAST_30_DAYS/, () => [
+        { campaign: { resource_name: camp2Rn, id: '22', name: 'C2' }, metrics: { cost_micros: 50_000_000 } },
+      ]],
+    ]);
+
+    const res1 = await buildImpactLookups(
+      cust1,
+      [
+        { entity: 'campaign_budget', operation: 'update', resource: { resource_name: budgetRn, amount_micros: 50_000_000 } },
+        { entity: 'campaign', operation: 'update', resource: { resource_name: camp2Rn, status: 'PAUSED' } },
+      ],
+      { customerId: '1234567890' }
+    );
+    assert.equal(res1.impactSummary.trailing_30d_spend.total_amount, 150);
+
+    // Case 2: updating ad_group + standalone ad inside that ad_group cleanly subsumes the ad spend
+    const { customer: cust2 } = createQueryMock([
+      [/SELECT customer\.currency_code FROM customer/, () => [{ customer: { currency_code: 'USD' } }]],
+      [/FROM ad_group WHERE ad_group\.resource_name IN.*LAST_30_DAYS/, () => [
+        { ad_group: { resource_name: agRn, name: 'AG1' }, campaign: { resource_name: camp1Rn }, metrics: { cost_micros: 80_000_000 } },
+      ]],
+      [/FROM ad_group_ad WHERE ad_group_ad\.ad\.resource_name IN.*LAST_30_DAYS/, () => [
+        { ad_group_ad: { ad: { resource_name: adRn } }, ad_group: { resource_name: agRn }, campaign: { resource_name: camp1Rn }, metrics: { cost_micros: 30_000_000 } },
+      ]],
+    ]);
+
+    const res2 = await buildImpactLookups(
+      cust2,
+      [
+        { entity: 'ad_group', operation: 'update', resource: { resource_name: agRn, status: 'PAUSED' } },
+        { entity: 'ad', operation: 'update', resource: { resource_name: adRn, final_urls: ['https://example.com'] } },
+      ],
+      { customerId: '1234567890' }
+    );
+    assert.equal(res2.impactSummary.trailing_30d_spend.total_amount, 80);
+    assert.equal(res2.impactSummary.trailing_30d_spend.total_omitted_reason, undefined);
+  });
 });
