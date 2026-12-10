@@ -41,9 +41,9 @@
   "homepage": "https://github.com/ctrlswing/mcps/tree/main/google-ads#readme",
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.29.0",
-    "google-ads-api": "^21.0.1"
+    "google-ads-api": "^26.1.0"
   },
   "engines": {
-    "node": ">=18.0.0"
+    "node": ">=22.12.0"
   }
 }

@@ -512,7 +512,8 @@ describe('normalizeOperations', () => {
           advertising_channel_type: 'SEARCH',
           campaign_budget: 'customers/123/campaignBudgets/456',
           status: 'PAUSED',
-          manual_cpc: {}
+          manual_cpc: {},
+          contains_eu_political_advertising: 'DOES_NOT_CONTAIN_EU_POLITICAL_ADVERTISING'
         }
       }];
 
@@ -548,7 +549,8 @@ describe('normalizeOperations', () => {
           advertising_channel_type: 'DISPLAY',
           campaign_budget: 'customers/123/campaignBudgets/456',
           target_cpa: { target_cpa_micros: 25000000 },
-          network_settings: { target_content_network: true }
+          network_settings: { target_content_network: true },
+          contains_eu_political_advertising: 'DOES_NOT_CONTAIN_EU_POLITICAL_ADVERTISING'
         }
       }];
 
@@ -576,8 +578,8 @@ describe('normalizeOperations', () => {
       assert.strictEqual(result[0].resource.resource_name, 'customers/123/campaigns/456');
     });
 
-    test('strips resource_name from ad_group create operation', () => {
-      const operations = [{
+    test('preserves temporary negative resource_name in ad_group create for atomic ops and strips non-temporary positive resource_name', () => {
+      const tempOps = [{
         create: {
           resource_name: 'customers/123/adGroups/-1',
           campaign: 'customers/123/campaigns/456',
@@ -585,13 +587,22 @@ describe('normalizeOperations', () => {
           cpc_bid_micros: 1000000
         }
       }];
+      const { operations: tempResult } = normalizeOperations(tempOps);
+      assert.strictEqual(tempResult[0].entity, 'ad_group');
+      assert.strictEqual(tempResult[0].operation, 'create');
+      assert.strictEqual(tempResult[0].resource.resource_name, 'customers/123/adGroups/-1');
 
-      const { operations: result } = normalizeOperations(operations);
-
-      assert.strictEqual(result[0].entity, 'ad_group');
-      assert.strictEqual(result[0].operation, 'create');
-      assert.strictEqual(result[0].resource.resource_name, undefined);
-      assert.strictEqual(result[0].resource.name, 'Test Ad Group');
+      const positiveOps = [{
+        create: {
+          resource_name: 'customers/123/adGroups/999',
+          campaign: 'customers/123/campaigns/456',
+          name: 'Test Ad Group',
+          cpc_bid_micros: 1000000
+        }
+      }];
+      const { operations: posResult } = normalizeOperations(positiveOps);
+      assert.strictEqual(posResult[0].resource.resource_name, undefined);
+      assert.strictEqual(posResult[0].resource.name, 'Test Ad Group');
     });
 
     test('campaign create without resource_name still works', () => {
@@ -601,7 +612,8 @@ describe('normalizeOperations', () => {
           advertising_channel_type: 'SEARCH',
           campaign_budget: 'customers/123/campaignBudgets/456',
           status: 'PAUSED',
-          manual_cpc: {}  // Bidding strategy required since API v19.2
+          manual_cpc: {},
+          contains_eu_political_advertising: 'DOES_NOT_CONTAIN_EU_POLITICAL_ADVERTISING'
         }
       }];
 
@@ -619,7 +631,7 @@ describe('normalizeOperations', () => {
 
   describe('Campaign creation - EU political advertising', () => {
 
-    test('auto-adds contains_eu_political_advertising if missing', () => {
+    test('refuses campaign create when contains_eu_political_advertising is missing', () => {
       const operations = [{
         entity: 'campaign',
         operation: 'create',
@@ -631,36 +643,57 @@ describe('normalizeOperations', () => {
         }
       }];
 
-      const { operations: result, warnings } = normalizeOperations(operations);
-
-      assert.strictEqual(
-        result[0].resource.contains_eu_political_advertising,
-        'DOES_NOT_CONTAIN_EU_POLITICAL_ADVERTISING'
+      assert.throws(
+        () => normalizeOperations(operations),
+        /Campaign CREATE requires an explicit contains_eu_political_advertising value/
       );
-      assert.ok(warnings.some(w => w.includes('contains_eu_political_advertising')));
     });
 
-    test('preserves existing contains_eu_political_advertising value', () => {
-      const operations = [{
-        entity: 'campaign',
-        operation: 'create',
-        resource: {
-          name: 'Test Campaign',
-          advertising_channel_type: 'SEARCH',
-          campaign_budget: 'customers/123/campaignBudgets/456',
-          manual_cpc: {},
-          contains_eu_political_advertising: 'CONTAINS_EU_POLITICAL_ADVERTISING'
-        }
-      }];
+    test('refuses campaign create with UNSPECIFIED, UNKNOWN, or invalid EU political values', () => {
+      for (const badValue of ['', null, 'UNSPECIFIED', 'UNKNOWN', 0, 1, 'MAYBE']) {
+        const operations = [{
+          entity: 'campaign',
+          operation: 'create',
+          resource: {
+            name: 'Test Campaign',
+            advertising_channel_type: 'SEARCH',
+            campaign_budget: 'customers/123/campaignBudgets/456',
+            manual_cpc: {},
+            contains_eu_political_advertising: badValue
+          }
+        }];
 
-      const { operations: result, warnings } = normalizeOperations(operations);
+        assert.throws(
+          () => normalizeOperations(operations),
+          /Campaign CREATE requires an explicit contains_eu_political_advertising value/
+        );
+      }
+    });
 
-      assert.strictEqual(
-        result[0].resource.contains_eu_political_advertising,
-        'CONTAINS_EU_POLITICAL_ADVERTISING'
-      );
-      // Should not have a warning about adding the field
-      assert.ok(!warnings.some(w => w.includes('Auto-added contains_eu_political_advertising')));
+    test('preserves explicit contains_eu_political_advertising value', () => {
+      for (const goodValue of [
+        'CONTAINS_EU_POLITICAL_ADVERTISING',
+        'DOES_NOT_CONTAIN_EU_POLITICAL_ADVERTISING',
+        2,
+        3
+      ]) {
+        const operations = [{
+          entity: 'campaign',
+          operation: 'create',
+          resource: {
+            name: 'Test Campaign',
+            advertising_channel_type: 'SEARCH',
+            campaign_budget: 'customers/123/campaignBudgets/456',
+            manual_cpc: {},
+            contains_eu_political_advertising: goodValue
+          }
+        }];
+
+        const { operations: result, warnings } = normalizeOperations(operations);
+
+        assert.strictEqual(result[0].resource.contains_eu_political_advertising, goodValue);
+        assert.strictEqual(warnings.length, 0);
+      }
     });
 
     test('throws error if bidding strategy is missing', () => {
@@ -670,7 +703,8 @@ describe('normalizeOperations', () => {
         resource: {
           name: 'Test Campaign',
           advertising_channel_type: 'SEARCH',
-          campaign_budget: 'customers/123/campaignBudgets/456'
+          campaign_budget: 'customers/123/campaignBudgets/456',
+          contains_eu_political_advertising: 'DOES_NOT_CONTAIN_EU_POLITICAL_ADVERTISING'
           // No bidding strategy
         }
       }];
@@ -699,6 +733,7 @@ describe('normalizeOperations', () => {
             name: 'Test Campaign',
             advertising_channel_type: 'SEARCH',
             campaign_budget: 'customers/123/campaignBudgets/456',
+            contains_eu_political_advertising: 'DOES_NOT_CONTAIN_EU_POLITICAL_ADVERTISING',
             ...bidding
           }
         }];
@@ -709,13 +744,30 @@ describe('normalizeOperations', () => {
       }
     });
 
-    test('works with standard format campaign create', () => {
+    test('refuses standard format campaign create without explicit contains_eu_political_advertising', () => {
       const operations = [{
         create: {
           name: 'Test Campaign',
           advertising_channel_type: 'SEARCH',
           campaign_budget: 'customers/123/campaignBudgets/456',
           manual_cpc: {}
+        }
+      }];
+
+      assert.throws(
+        () => normalizeOperations(operations),
+        /Campaign CREATE requires an explicit contains_eu_political_advertising value/
+      );
+    });
+
+    test('works with standard format campaign create when explicit value provided', () => {
+      const operations = [{
+        create: {
+          name: 'Test Campaign',
+          advertising_channel_type: 'SEARCH',
+          campaign_budget: 'customers/123/campaignBudgets/456',
+          manual_cpc: {},
+          contains_eu_political_advertising: 'DOES_NOT_CONTAIN_EU_POLITICAL_ADVERTISING'
         }
       }];
 
@@ -736,7 +788,7 @@ describe('normalizeOperations', () => {
 
 describe('RESOURCE_PATH_TO_ENTITY mapping', () => {
 
-  test('has all common resource types', () => {
+  test('has all common, PMax, asset, and shared-set resource types', () => {
     const expectedTypes = [
       'campaigns',
       'adGroups',
@@ -745,12 +797,73 @@ describe('RESOURCE_PATH_TO_ENTITY mapping', () => {
       'labels',
       'sharedSets',
       'sharedCriteria',
-      'campaignBudgets'
+      'campaignSharedSets',
+      'campaignBudgets',
+      'assetGroups',
+      'assetGroupAssets',
+      'assetGroupListingGroupFilters',
+      'assetGroupSignals',
+      'assetSets',
+      'assetSetAssets',
+      'campaignAssets',
+      'campaignAssetSets',
+      'adGroupAssets',
+      'customerAssets',
+      'adGroupAdLabels',
+      'adGroupCriterionLabels',
     ];
 
     for (const type of expectedTypes) {
       assert.ok(RESOURCE_PATH_TO_ENTITY[type], `Missing mapping for ${type}`);
     }
+  });
+
+  test('infers PMax, asset-link, shared-set, and customer entities accurately', () => {
+    assert.strictEqual(inferEntityFromResourceName('customers/1234567890'), 'customer');
+    assert.strictEqual(inferEntityFromResourceName('customers/123/assetGroups/1'), 'asset_group');
+    assert.strictEqual(inferEntityFromResourceName('customers/123/assetGroupAssets/1~2~HEADLINE'), 'asset_group_asset');
+    assert.strictEqual(inferEntityFromResourceName('customers/123/campaignSharedSets/1~2'), 'campaign_shared_set');
+    assert.strictEqual(inferEntityFromResourceName('customers/123/campaignAssets/1~2~SITELINK'), 'campaign_asset');
+
+    // Regression fix: campaign_shared_set must not be misclassified as shared_criterion
+    assert.strictEqual(
+      inferEntityFromCreateResource({
+        campaign: 'customers/123/campaigns/1',
+        shared_set: 'customers/123/sharedSets/2',
+      }),
+      'campaign_shared_set'
+    );
+    assert.strictEqual(
+      inferEntityFromCreateResource({
+        asset_group: 'customers/123/assetGroups/-1',
+        asset: 'customers/123/assets/-2',
+        field_type: 'HEADLINE',
+      }),
+      'asset_group_asset'
+    );
+    assert.strictEqual(
+      inferEntityFromCreateResource({
+        campaign: 'customers/123/campaigns/-1',
+        name: 'PMax Asset Group',
+        final_urls: ['https://example.com'],
+      }),
+      'asset_group'
+    );
+  });
+
+  test('preserves temp IDs on create for asset, asset_group, and shared_set', () => {
+    const ops = [
+      { create: { resource_name: 'customers/123/sharedSets/-1', name: 'Negatives', type: 'NEGATIVE_KEYWORDS' } },
+      { create: { resource_name: 'customers/123/assets/-2', text_asset: { text: 'Headline' } } },
+      { create: { resource_name: 'customers/123/assetGroups/-3', campaign: 'customers/123/campaigns/-1', name: 'AG', final_urls: ['https://example.com'] } },
+    ];
+    const { operations } = normalizeOperations(ops);
+    assert.strictEqual(operations[0].entity, 'shared_set');
+    assert.strictEqual(operations[0].resource.resource_name, 'customers/123/sharedSets/-1');
+    assert.strictEqual(operations[1].entity, 'asset');
+    assert.strictEqual(operations[1].resource.resource_name, 'customers/123/assets/-2');
+    assert.strictEqual(operations[2].entity, 'asset_group');
+    assert.strictEqual(operations[2].resource.resource_name, 'customers/123/assetGroups/-3');
   });
 });
 

@@ -40,19 +40,19 @@ ROAS = conversions_value / (cost_micros / 1_000_000)
 
 ## Competitive Metrics
 
-| Metric | Description | Target |
-|--------|-------------|--------|
-| `search_impression_share` | Your impressions / eligible | Higher is better |
-| `search_top_impression_share` | Top of page / eligible top | 70%+ ideal |
-| `search_absolute_top_impression_share` | Position 1 / eligible | For brand terms |
-| `search_budget_lost_impression_share` | Lost due to budget | Lower is better |
-| `search_rank_lost_impression_share` | Lost due to rank | Improve QS/bids |
+| Metric | Description |
+|--------|-------------|
+| `search_impression_share` | Your impressions / eligible impressions |
+| `search_top_impression_share` | Top of page impressions / eligible top impressions |
+| `search_absolute_top_impression_share` | Position 1 impressions / eligible top impressions |
+| `search_budget_lost_impression_share` | Share of eligible impressions lost due to budget |
+| `search_rank_lost_impression_share` | Share of eligible impressions lost due to Ad Rank |
 
 ## Quality Metrics
 
 | Metric | Description | Scale |
 |--------|-------------|-------|
-| `quality_score` | Keyword quality score | 1-10 (7+ good) |
+| `quality_score` | Keyword quality score | 1-10 |
 | `expected_ctr` | Predicted CTR | BELOW_AVERAGE, AVERAGE, ABOVE_AVERAGE |
 | `ad_relevance` | Ad relevance to keyword | BELOW_AVERAGE, AVERAGE, ABOVE_AVERAGE |
 | `landing_page_experience` | Landing page quality | BELOW_AVERAGE, AVERAGE, ABOVE_AVERAGE |

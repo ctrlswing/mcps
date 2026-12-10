@@ -9,7 +9,8 @@ export const TEMPLATES = {
       customer_client.manager,
       customer_client.currency_code,
       customer_client.time_zone,
-      customer_client.status
+      customer_client.status,
+      customer_client.level
     FROM customer_client
     {{FILTERS}}
   `
