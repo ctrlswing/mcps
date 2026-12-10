@@ -393,9 +393,67 @@ export async function runGaqlQuery(params = {}, _deps = {}) {
       ? finalQuery.substring(0, 200) + '...'
       : finalQuery;
 
-    // Measure worst-case JSON envelope overhead (with fields + metadata + truncation warning)
-    const sampleEnvelope = formatSuccess({
-      summary: `Query fetched ${rowsFetched} rows, but row 1 (999999999 bytes) exceeded the ${maxResponseBytes} byte cap (0 rows returned) in ${executionTime}ms`,
+    const measureTwoPass = (builder) => {
+      let resp = builder(0);
+      let measured = Buffer.byteLength(resp.content[0].text, 'utf8');
+      resp = builder(measured);
+      const finalMeasured = Buffer.byteLength(resp.content[0].text, 'utf8');
+      if (finalMeasured !== measured) {
+        resp = builder(finalMeasured);
+      }
+      return {
+        response: resp,
+        bytes: Buffer.byteLength(resp.content[0].text, 'utf8'),
+      };
+    };
+
+    const buildEnvelopeExceededResponse = (envelopeBytes) => {
+      const compactSummary =
+        `Query fetched ${rowsFetched} row${rowsFetched !== 1 ? 's' : ''}, ` +
+        `but response envelope (${envelopeBytes} bytes for ${fields.length} field${fields.length !== 1 ? 's' : ''}) ` +
+        `exceeded the ${maxResponseBytes}-byte cap (0 rows returned) in ${executionTime}ms`;
+      const compactWarning =
+        `Response envelope alone (${envelopeBytes} bytes for ${fields.length} field${fields.length !== 1 ? 's' : ''}) ` +
+        `exceeded the ${maxResponseBytes}-byte cap (0 of ${rowsFetched} fetched rows returned). ` +
+        `Select fewer fields or raise GOOGLE_ADS_MCP_MAX_QUERY_BYTES.`;
+
+      const buildCompact = (responseBytes, includeWarning = true) => formatSuccess({
+        summary: includeWarning
+          ? compactSummary
+          : `Envelope (${envelopeBytes}B) exceeded ${maxResponseBytes}B cap`,
+        data: {
+          fields: [],
+          rows: [],
+        },
+        metadata: {
+          customer_id: customerId,
+          login_customer_id: resolution.loginCustomerId,
+          login_customer_source: resolution.source,
+          row_count: 0,
+          rows_fetched: rowsFetched,
+          field_count: fields.length,
+          fields_omitted: true,
+          execution_time_ms: executionTime,
+          limit_applied: effectiveLimit,
+          query_truncated: true,
+          truncation_reason: 'byte_limit',
+          envelope_bytes: envelopeBytes,
+          response_bytes: responseBytes,
+          max_response_bytes: maxResponseBytes,
+          warnings: includeWarning ? [compactWarning] : [],
+        },
+      });
+
+      const primary = measureTwoPass((b) => buildCompact(b, true));
+      if (primary.bytes <= maxResponseBytes) {
+        return primary.response;
+      }
+      return measureTwoPass((b) => buildCompact(b, false)).response;
+    };
+
+    // Measure realistic worst-case JSON envelope overhead for returning >=1 rows
+    const sampleRowEnvelope = formatSuccess({
+      summary: `Query returned ${rowsFetched} of ${rowsFetched} fetched rows (truncated at ${maxResponseBytes} byte cap) in ${executionTime}ms`,
       data: { fields, rows: [] },
       metadata: {
         customer_id: customerId,
@@ -408,21 +466,79 @@ export async function runGaqlQuery(params = {}, _deps = {}) {
         limit_applied: effectiveLimit,
         query_truncated: true,
         truncation_reason: 'byte_limit',
-        first_row_bytes: 999999999,
         response_bytes: maxResponseBytes,
         max_response_bytes: maxResponseBytes,
         query_preview: queryPreview,
         warnings: [
-          `Row 1 alone is 999999999 bytes, exceeding the ${maxResponseBytes}-byte response cap (0 of ${rowsFetched} fetched rows returned). Narrow SELECT fields (omit large text/JSON columns) or raise GOOGLE_ADS_MCP_MAX_QUERY_BYTES.`
+          `Response truncated at ${maxResponseBytes} byte cap (returning ${rowsFetched} of ${rowsFetched} fetched rows). Narrow SELECT fields, add WHERE filters, or reduce LIMIT.`
         ],
       },
     });
-    const envelopeOverheadBytes = Buffer.byteLength(sampleEnvelope.content[0].text, 'utf8');
+    const rowEnvelopeOverheadBytes = Buffer.byteLength(sampleRowEnvelope.content[0].text, 'utf8');
+
+    // Measure base empty envelope (without truncation warning) for accurate envelope diagnostics
+    const emptyBaseEnvelope = formatSuccess({
+      summary: `Query returned 0 rows in ${executionTime}ms`,
+      data: { fields, rows: [] },
+      metadata: {
+        customer_id: customerId,
+        login_customer_id: resolution.loginCustomerId,
+        login_customer_source: resolution.source,
+        row_count: 0,
+        rows_fetched: rowsFetched,
+        field_count: fields.length,
+        execution_time_ms: executionTime,
+        limit_applied: effectiveLimit,
+        query_truncated: false,
+        truncation_reason: null,
+        response_bytes: maxResponseBytes,
+        max_response_bytes: maxResponseBytes,
+        query_preview: queryPreview,
+        warnings: [],
+      },
+    });
+    const emptyBaseEnvelopeBytes = Buffer.byteLength(emptyBaseEnvelope.content[0].text, 'utf8');
+
+    // Fast path: if all fetched rows fit with no byte-truncation warning needed, return them directly.
+    const allRowsBytes = tabularRows.reduce(
+      (sum, row, idx) => sum + Buffer.byteLength(JSON.stringify(row), 'utf8') + (idx > 0 ? 1 : 0),
+      0
+    );
+    if (emptyBaseEnvelopeBytes + allRowsBytes <= maxResponseBytes) {
+      const untruncatedSummary = `Query returned ${rowsFetched} row${rowsFetched !== 1 ? 's' : ''} in ${executionTime}ms`;
+      const untruncated = measureTwoPass((responseBytes) => formatSuccess({
+        summary: untruncatedSummary,
+        data: { fields, rows: tabularRows },
+        metadata: {
+          customer_id: customerId,
+          login_customer_id: resolution.loginCustomerId,
+          login_customer_source: resolution.source,
+          row_count: rowsFetched,
+          rows_fetched: rowsFetched,
+          field_count: fields.length,
+          execution_time_ms: executionTime,
+          limit_applied: effectiveLimit,
+          query_truncated: truncatedByRowLimit,
+          truncation_reason: truncatedByRowLimit ? 'row_limit' : null,
+          response_bytes: responseBytes,
+          max_response_bytes: maxResponseBytes,
+          query_preview: queryPreview,
+          warnings: [],
+        },
+      }));
+      if (untruncated.bytes <= maxResponseBytes) {
+        return untruncated.response;
+      }
+    }
+
+    if (emptyBaseEnvelopeBytes > maxResponseBytes || rowEnvelopeOverheadBytes > maxResponseBytes) {
+      return buildEnvelopeExceededResponse(Math.max(emptyBaseEnvelopeBytes, rowEnvelopeOverheadBytes));
+    }
 
     const { rows: data, truncatedByBytes, firstRowBytes } = capRowsToByteBudget(
       tabularRows,
       maxResponseBytes,
-      envelopeOverheadBytes
+      rowEnvelopeOverheadBytes
     );
 
     const rowCount = data.length;
@@ -476,16 +592,13 @@ export async function runGaqlQuery(params = {}, _deps = {}) {
       }
     });
 
-    // Compute exact UTF-8 response_bytes in two quick passes (handles digit-width boundary)
-    let response = buildResponse(0);
-    let measured = Buffer.byteLength(response.content[0].text, 'utf8');
-    response = buildResponse(measured);
-    const finalMeasured = Buffer.byteLength(response.content[0].text, 'utf8');
-    if (finalMeasured !== measured) {
-      response = buildResponse(finalMeasured);
+    const measured = measureTwoPass(buildResponse);
+    if (measured.bytes > maxResponseBytes) {
+      // Even with 0 rows (or the zero-row diagnostic warning), the full envelope exceeded maxResponseBytes
+      return buildEnvelopeExceededResponse(Math.max(emptyBaseEnvelopeBytes, measured.bytes));
     }
 
-    return response;
+    return measured.response;
   } catch (error) {
     return formatError(error);
   }

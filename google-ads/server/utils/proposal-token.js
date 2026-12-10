@@ -18,6 +18,12 @@ export const DEFAULT_TOKEN_TTL_SECONDS = 15 * 60; // 15 minutes
 // Generated once per process startup; overridden by GOOGLE_ADS_MCP_TOKEN_KEY when set.
 const STARTUP_SIGNING_KEY = randomBytes(32);
 
+// Per-process instance nonce tied directly to the lifetime of the in-memory usedTokens
+// replay ledger. Even when GOOGLE_ADS_MCP_TOKEN_KEY is stable across restarts or
+// processes, binding this nonce into every HMAC guarantees that a token minted by one
+// process can never be replayed after a restart or in another process with an empty ledger.
+const INSTANCE_NONCE = randomBytes(16).toString('hex');
+
 // In-memory single-use ledger: token -> expiresAtEpochSec
 const usedTokens = new Map();
 
@@ -98,7 +104,9 @@ function appendLengthPrefixed(hmac, str) {
 }
 
 /**
- * Compute the HMAC-SHA256 hex digest over length-prefixed canonical inputs.
+ * Compute the HMAC-SHA256 hex digest over length-prefixed canonical inputs,
+ * bound to the active process instance nonce so replay protection matches the
+ * lifetime of the in-memory usedTokens ledger.
  */
 function computeProposalHmac({
   normalizedOperations,
@@ -108,11 +116,13 @@ function computeProposalHmac({
   expiresAtSec,
   nonce,
   signingKey,
+  instanceNonce = INSTANCE_NONCE,
 }) {
   const key = getSigningKey(signingKey);
   const hmac = createHmac('sha256', key);
 
   appendLengthPrefixed(hmac, 'gads-mcp-proposal-v1');
+  appendLengthPrefixed(hmac, String(instanceNonce));
   appendLengthPrefixed(hmac, String(customerId));
   appendLengthPrefixed(hmac, loginCustomerId ? String(loginCustomerId) : '');
   appendLengthPrefixed(hmac, partialFailure ? 'true' : 'false');
@@ -163,6 +173,7 @@ export function createProposalToken({
   ttlSeconds,
   nowMs = Date.now(),
   signingKey,
+  instanceNonce = INSTANCE_NONCE,
 }) {
   const ttl = getTokenTtlSeconds(ttlSeconds);
   const nowSec = Math.floor(nowMs / 1000);
@@ -177,6 +188,7 @@ export function createProposalToken({
     expiresAtSec,
     nonce,
     signingKey,
+    instanceNonce,
   });
 
   const token = `${TOKEN_VERSION}.${expiresAtSec}.${nonce}.${sigHex}`;
@@ -210,6 +222,7 @@ export function verifyAndConsumeProposalToken({
   partialFailure,
   nowMs = Date.now(),
   signingKey,
+  instanceNonce = INSTANCE_NONCE,
 }) {
   if (typeof token !== 'string' || !token.trim()) {
     throw new Error('Proposal token is required. Call propose_changes first to obtain a token.');
@@ -243,13 +256,14 @@ export function verifyAndConsumeProposalToken({
     expiresAtSec,
     nonce,
     signingKey,
+    instanceNonce,
   });
 
   const providedBuf = Buffer.from(providedHex, 'hex');
   const expectedBuf = Buffer.from(expectedHex, 'hex');
   if (providedBuf.length !== expectedBuf.length || !timingSafeEqual(providedBuf, expectedBuf)) {
     throw new Error(
-      'Proposal token does not match the operations, customer_id, login_customer_id, partial_failure setting, or signing key. Call propose_changes again.'
+      'Proposal token does not match the operations, customer_id, login_customer_id, partial_failure setting, signing key, or active server instance. Call propose_changes again.'
     );
   }
 

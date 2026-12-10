@@ -48,7 +48,7 @@ google-ads-mcp
 | `GOOGLE_ADS_LOGIN_CUSTOMER_ID` | Preferred MCC Account ID (10 digits; dashes/spaces accepted). Checked first when auto-routing, rather than forced for accounts under other MCCs |
 | `GOOGLE_ADS_DEFAULT_CUSTOMER_ID` | Default 10-digit account ID for queries and writes (dashes/spaces accepted) |
 | `GOOGLE_ADS_READ_ONLY` | Set to `true` to hide and disable `apply_changes`; `propose_changes` stays available for read-only validation |
-| `GOOGLE_ADS_MCP_TOKEN_KEY` | Optional HMAC signing key for proposal tokens (defaults to a random key generated at startup) |
+| `GOOGLE_ADS_MCP_TOKEN_KEY` | Optional HMAC signing key for proposal tokens (defaults to a random key generated at startup; tokens are also bound to the active server instance's in-memory replay ledger so restarts invalidate prior tokens) |
 | `GOOGLE_ADS_MCP_TOKEN_TTL_SECONDS` | Proposal token expiry in seconds (default: `900` / 15 minutes) |
 | `GOOGLE_ADS_MCP_MAX_QUERY_BYTES` | Maximum UTF-8 byte cap for `query` tool responses (default: `65536` / 64 KB; row-boundary truncation with honest `query_truncated` metadata) |
 | `GOOGLE_ADS_DEVELOPER_TOKEN` | Legacy only (optional post-Sept 2026) |

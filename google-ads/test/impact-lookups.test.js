@@ -222,6 +222,7 @@ describe('Shared impact lookups', () => {
     const ssRn = 'customers/1234567890/sharedSets/500';
     const { customer, queries } = createQueryMock([
       [/customer\.currency_code/, [{ customer: { currency_code: 'CAD' } }]],
+      [/FROM customer_negative_criterion/, []],
       [/FROM campaign_shared_set/, [
         {
           campaign_shared_set: { shared_set: ssRn, status: 'ENABLED' },
@@ -855,5 +856,196 @@ describe('Graceful degradation and propose_changes integration', () => {
     );
     assert.equal(res2.impactSummary.trailing_30d_spend.total_amount, 80);
     assert.equal(res2.impactSummary.trailing_30d_spend.total_omitted_reason, undefined);
+  });
+
+  test('shared negative list linked at account level via customer_negative_criterion reports account upper bound (and degrades to not_available on query failure)', async () => {
+    const negKwListRn = 'customers/1234567890/sharedSets/601';
+    const placementListRn = 'customers/1234567890/sharedSets/602';
+
+    // 1. Account-level negative keyword list & placement list with zero campaign_shared_set rows
+    const { customer: custAccount } = createQueryMock([
+      [/customer\.currency_code/, [{ customer: { currency_code: 'USD' } }]],
+      [/FROM campaign_shared_set/, []],
+      [/FROM customer_negative_criterion/, [
+        {
+          customer_negative_criterion: {
+            type: 'NEGATIVE_KEYWORD_LIST',
+            negative_keyword_list: { shared_set: negKwListRn },
+          },
+        },
+        {
+          customer_negative_criterion: {
+            type: 'PLACEMENT_LIST',
+            placement_list: { shared_set: placementListRn },
+          },
+        },
+      ]],
+      [/FROM campaign WHERE campaign\.status != 'REMOVED'/, [
+        { campaign: { resource_name: 'customers/1234567890/campaigns/1', id: 1, name: 'Search', status: 'ENABLED' } },
+        { campaign: { resource_name: 'customers/1234567890/campaigns/2', id: 2, name: 'Shopping', status: 'ENABLED' } },
+        { campaign: { resource_name: 'customers/1234567890/campaigns/3', id: 3, name: 'Display', status: 'PAUSED' } },
+      ]],
+      [/FROM customer WHERE segments\.date DURING LAST_30_DAYS/, [
+        { metrics: { cost_micros: 450_000_000 } },
+      ]],
+    ]);
+
+    const resAccount = await buildImpactLookups(
+      custAccount,
+      [
+        { entity: 'shared_criterion', operation: 'create', resource: { shared_set: negKwListRn, keyword: { text: 'free', match_type: 'BROAD' } } },
+        { entity: 'shared_criterion', operation: 'create', resource: { shared_set: placementListRn, placement: { url: 'spam.example' } } },
+      ],
+      { customerId: '1234567890' }
+    );
+
+    for (const opOut of resAccount.perOperation) {
+      assert.equal(opOut.shared_impact.status, 'available');
+      assert.equal(opOut.shared_impact.scope, 'shared_negative_list');
+      assert.equal(opOut.shared_impact.account_level, true);
+      assert.equal(opOut.shared_impact.is_upper_bound, true);
+      assert.equal(opOut.shared_impact.affected_campaign_count, 3);
+      assert.equal(opOut.trailing_30d_spend.status, 'available');
+      assert.equal(opOut.trailing_30d_spend.amount, 450);
+      assert.equal(opOut.trailing_30d_spend.scope, 'account_upper_bound');
+      assert.equal(opOut.trailing_30d_spend.is_upper_bound, true);
+    }
+    assert.equal(resAccount.impactSummary.trailing_30d_spend.total_amount, 450);
+
+    // 2. When customer_negative_criterion fails and campaign_shared_set is empty, MUST degrade to not_available (never 0 campaigns / $0 spend)
+    const { customer: custFail } = createQueryMock([
+      [/customer\.currency_code/, [{ customer: { currency_code: 'USD' } }]],
+      [/FROM campaign_shared_set/, []],
+      [/FROM customer_negative_criterion/, () => { throw new Error('CNC query failed'); }],
+    ]);
+
+    const resFail = await buildImpactLookups(
+      custFail,
+      [{ entity: 'shared_set', operation: 'update', resource: { resource_name: negKwListRn, name: 'Renamed' } }],
+      { customerId: '1234567890' }
+    );
+    assert.equal(resFail.perOperation[0].shared_impact.status, 'not_available');
+    assert.equal(resFail.perOperation[0].trailing_30d_spend.status, 'not_available');
+  });
+
+  test('Shopping listing-group spend resolves subtree subsumption, sums disjoint UNITs, and omits unresolvable subdivision overlap', async () => {
+    const campRn = 'customers/1234567890/campaigns/1';
+    const agRn = 'customers/1234567890/adGroups/10';
+    const subRoot = 'customers/1234567890/adGroupCriteria/10~100';
+    const subMid = 'customers/1234567890/adGroupCriteria/10~101';
+    const unitA = 'customers/1234567890/adGroupCriteria/10~201';
+    const unitB = 'customers/1234567890/adGroupCriteria/10~202';
+    const subOutside = 'customers/1234567890/adGroupCriteria/10~999';
+
+    // Case 1: Complete subtree removal (subRoot -> subMid -> unitA, and subRoot -> unitB) -> exact $100 (no double-count)
+    const { customer: custSubtree } = createQueryMock([
+      [/customer\.currency_code/, [{ customer: { currency_code: 'USD' } }]],
+      [/FROM product_group_view/, [
+        {
+          ad_group_criterion: { resource_name: subRoot, listing_group: { type: 'SUBDIVISION' } },
+          ad_group: { resource_name: agRn },
+          campaign: { resource_name: campRn },
+          metrics: { cost_micros: 100_000_000 },
+        },
+        {
+          ad_group_criterion: { resource_name: subMid, listing_group: { type: 'SUBDIVISION', parent_ad_group_criterion: subRoot } },
+          ad_group: { resource_name: agRn },
+          campaign: { resource_name: campRn },
+          metrics: { cost_micros: 60_000_000 },
+        },
+        {
+          ad_group_criterion: { resource_name: unitA, listing_group: { type: 'UNIT', parent_ad_group_criterion: subMid } },
+          ad_group: { resource_name: agRn },
+          campaign: { resource_name: campRn },
+          metrics: { cost_micros: 60_000_000 },
+        },
+        {
+          ad_group_criterion: { resource_name: unitB, listing_group: { type: 'UNIT', parent_ad_group_criterion: subRoot } },
+          ad_group: { resource_name: agRn },
+          campaign: { resource_name: campRn },
+          metrics: { cost_micros: 40_000_000 },
+        },
+      ]],
+    ]);
+    const beforeSubtree = new Map([
+      [subRoot, { type: 'LISTING_GROUP', negative: false, ad_group: agRn, listing_group: { type: 'SUBDIVISION' } }],
+      [subMid, { type: 'LISTING_GROUP', negative: false, ad_group: agRn, listing_group: { type: 'SUBDIVISION', parent_ad_group_criterion: subRoot } }],
+      [unitA, { type: 'LISTING_GROUP', negative: false, ad_group: agRn, listing_group: { type: 'UNIT', parent_ad_group_criterion: subMid } }],
+      [unitB, { type: 'LISTING_GROUP', negative: false, ad_group: agRn, listing_group: { type: 'UNIT', parent_ad_group_criterion: subRoot } }],
+    ]);
+
+    const resSubtree = await buildImpactLookups(
+      custSubtree,
+      [
+        { entity: 'ad_group_criterion', operation: 'remove', resource: subRoot },
+        { entity: 'ad_group_criterion', operation: 'remove', resource: subMid },
+        { entity: 'ad_group_criterion', operation: 'remove', resource: unitA },
+        { entity: 'ad_group_criterion', operation: 'remove', resource: unitB },
+      ],
+      { customerId: '1234567890', beforeRecords: beforeSubtree }
+    );
+    assert.equal(resSubtree.impactSummary.trailing_30d_spend.total_amount, 100);
+    assert.equal(resSubtree.impactSummary.trailing_30d_spend.total_omitted_reason, undefined);
+
+    // Case 2: Disjoint UNIT-only listing groups -> exact sum ($60 + $40 = $100)
+    const { customer: custUnits } = createQueryMock([
+      [/customer\.currency_code/, [{ customer: { currency_code: 'USD' } }]],
+      [/FROM product_group_view/, [
+        {
+          ad_group_criterion: { resource_name: unitA, listing_group: { type: 'UNIT', parent_ad_group_criterion: subMid } },
+          ad_group: { resource_name: agRn },
+          campaign: { resource_name: campRn },
+          metrics: { cost_micros: 60_000_000 },
+        },
+        {
+          ad_group_criterion: { resource_name: unitB, listing_group: { type: 'UNIT', parent_ad_group_criterion: subRoot } },
+          ad_group: { resource_name: agRn },
+          campaign: { resource_name: campRn },
+          metrics: { cost_micros: 40_000_000 },
+        },
+      ]],
+    ]);
+    const resUnits = await buildImpactLookups(
+      custUnits,
+      [
+        { entity: 'ad_group_criterion', operation: 'update', resource: { resource_name: unitA, cpc_bid_micros: 1_500_000 } },
+        { entity: 'ad_group_criterion', operation: 'update', resource: { resource_name: unitB, cpc_bid_micros: 2_000_000 } },
+      ],
+      { customerId: '1234567890', beforeRecords: beforeSubtree }
+    );
+    assert.equal(resUnits.impactSummary.trailing_30d_spend.total_amount, 100);
+
+    // Case 3: Grandparent SUBDIVISION + grandchild UNIT whose intermediate subdivision is NOT in the batch -> omit combined total!
+    const { customer: custOverlap } = createQueryMock([
+      [/customer\.currency_code/, [{ customer: { currency_code: 'USD' } }]],
+      [/FROM product_group_view/, [
+        {
+          ad_group_criterion: { resource_name: subRoot, listing_group: { type: 'SUBDIVISION' } },
+          ad_group: { resource_name: agRn },
+          campaign: { resource_name: campRn },
+          metrics: { cost_micros: 100_000_000 },
+        },
+        {
+          ad_group_criterion: { resource_name: unitA, listing_group: { type: 'UNIT', parent_ad_group_criterion: subOutside } },
+          ad_group: { resource_name: agRn },
+          campaign: { resource_name: campRn },
+          metrics: { cost_micros: 30_000_000 },
+        },
+      ]],
+    ]);
+    const beforeOverlap = new Map([
+      [subRoot, { type: 'LISTING_GROUP', negative: false, ad_group: agRn, listing_group: { type: 'SUBDIVISION' } }],
+      [unitA, { type: 'LISTING_GROUP', negative: false, ad_group: agRn, listing_group: { type: 'UNIT', parent_ad_group_criterion: subOutside } }],
+    ]);
+    const resOverlap = await buildImpactLookups(
+      custOverlap,
+      [
+        { entity: 'ad_group_criterion', operation: 'remove', resource: subRoot },
+        { entity: 'ad_group_criterion', operation: 'update', resource: { resource_name: unitA, cpc_bid_micros: 1_000_000 } },
+      ],
+      { customerId: '1234567890', beforeRecords: beforeOverlap }
+    );
+    assert.equal(resOverlap.impactSummary.trailing_30d_spend.total_amount, undefined);
+    assert.match(resOverlap.impactSummary.trailing_30d_spend.total_omitted_reason, /listing-group.*subdivision/i);
   });
 });

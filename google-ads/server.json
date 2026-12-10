@@ -63,7 +63,7 @@
         },
         {
           "name": "GOOGLE_ADS_MCP_TOKEN_KEY",
-          "description": "Optional HMAC signing key for propose_changes/apply_changes tokens (random per startup if unset).",
+          "description": "Optional HMAC signing key for propose_changes/apply_changes tokens (also bound to the active process instance's in-memory replay ledger).",
           "isRequired": false,
           "isSecret": true,
           "format": "string"

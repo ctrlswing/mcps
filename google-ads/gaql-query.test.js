@@ -443,4 +443,68 @@ describe('runGaqlQuery', () => {
     assert.equal(parsed.metadata.query_truncated, true);
     assert.equal(parsed.metadata.truncation_reason, 'row_limit');
   });
+
+  test('handles oversized response envelopes under a small byte cap (e.g. 1024) without exceeding the cap or blaming row 1', async () => {
+    // Build rows with 30 selected fields whose field list alone exceeds a 1024-byte cap,
+    // even though each individual row value is tiny.
+    const wideFieldRow = { campaign: {} };
+    const selectCols = [];
+    for (let i = 1; i <= 30; i++) {
+      const col = `very_descriptive_field_column_${String(i).padStart(2, '0')}`;
+      wideFieldRow.campaign[col] = i;
+      selectCols.push(`campaign.${col}`);
+    }
+
+    const deps = {
+      ...createMockRoutingDeps({ query: async () => [wideFieldRow, wideFieldRow, wideFieldRow] }),
+      maxResponseBytes: 1024,
+    };
+
+    const res = await runGaqlQuery(
+      {
+        customer_id: '1234567890',
+        query: `SELECT ${selectCols.join(', ')} FROM campaign`,
+        limit: 10,
+      },
+      deps
+    );
+
+    assert.equal(res.isError, undefined);
+    const rawText = res.content[0].text;
+    const actualBytes = Buffer.byteLength(rawText, 'utf8');
+    assert.ok(actualBytes <= 1024, `Oversized envelope exceeded 1024-byte cap: got ${actualBytes} bytes`);
+
+    const parsed = JSON.parse(rawText);
+    assert.deepEqual(parsed.data, { fields: [], rows: [] });
+    assert.equal(parsed.metadata.row_count, 0);
+    assert.equal(parsed.metadata.rows_fetched, 3);
+    assert.equal(parsed.metadata.field_count, 30);
+    assert.equal(parsed.metadata.fields_omitted, true);
+    assert.equal(parsed.metadata.query_truncated, true);
+    assert.equal(parsed.metadata.truncation_reason, 'byte_limit');
+    assert.equal(parsed.metadata.first_row_bytes, undefined, 'Should NOT blame row 1 when envelope itself exceeds cap');
+    assert.ok(parsed.metadata.envelope_bytes > 1024);
+    assert.equal(parsed.metadata.response_bytes, actualBytes);
+    assert.equal(parsed.metadata.max_response_bytes, 1024);
+    assert.match(parsed.summary, /response envelope/i);
+    assert.equal(/row 1/i.test(parsed.summary), false);
+
+    // Narrow 1-field query with 1 small row under maxResponseBytes=1024 STILL succeeds untruncated
+    const narrowRes = await runGaqlQuery(
+      {
+        customer_id: '1234567890',
+        query: 'SELECT campaign.id FROM campaign',
+        limit: 10,
+      },
+      {
+        ...createMockRoutingDeps({ query: async () => [{ campaign: { id: '42' } }] }),
+        maxResponseBytes: 1024,
+      }
+    );
+    const narrowRaw = narrowRes.content[0].text;
+    assert.ok(Buffer.byteLength(narrowRaw, 'utf8') <= 1024);
+    const narrowParsed = JSON.parse(narrowRaw);
+    assert.deepEqual(narrowParsed.data, { fields: ['campaign.id'], rows: [['42']] });
+    assert.equal(narrowParsed.metadata.query_truncated, false);
+  });
 });

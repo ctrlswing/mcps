@@ -19,6 +19,7 @@
 
 import { enums } from 'google-ads-api';
 import { CAMPAIGN_BIDDING_STRATEGIES } from './operation-transform.js';
+import { buildUpdateMaskPaths } from './field-mask.js';
 
 const SAFE_RESOURCE_NAME_RE = /^customers\/\d+\/[A-Za-z0-9_]+\/[A-Za-z0-9_~-]+$/;
 const SAFE_GAQL_FIELD_PATH_RE = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$/;
@@ -167,12 +168,15 @@ export const CORE_DIFF_ENTITIES = {
       'ad_group_criterion.bid_modifier',
       'ad_group_criterion.keyword.text',
       'ad_group_criterion.keyword.match_type',
+      'ad_group_criterion.listing_group.type',
+      'ad_group_criterion.listing_group.parent_ad_group_criterion',
       'ad_group_criterion.final_urls',
     ],
     enumFields: {
       status: 'AdGroupCriterionStatus',
       type: 'CriterionType',
       'keyword.match_type': 'KeywordMatchType',
+      'listing_group.type': 'ListingGroupType',
     },
     removeSummaryFields: ['ad_group', 'status', 'negative', 'type', 'keyword', 'cpc_bid_micros'],
   },
@@ -470,19 +474,51 @@ function collectTouchedLeafPaths(obj, prefix = '') {
 }
 
 /**
+ * Delete a nested leaf field from a cloned object along a relative dotted path.
+ */
+function deleteNestedPath(obj, relativePath) {
+  const parts = relativePath.split('.');
+  let cursor = obj;
+  for (let i = 0; i < parts.length - 1; i++) {
+    if (!isPlainObject(cursor[parts[i]])) return;
+    cursor = cursor[parts[i]];
+  }
+  delete cursor[parts[parts.length - 1]];
+}
+
+/**
  * Merge a partial nested update payload into its corresponding before-state object
- * following google-ads-api's leaf update-mask semantics:
- * - Empty plain objects ({}) replace the branch completely.
+ * following the exact update_mask produced by buildUpdateMaskPaths:
+ * - Empty plain objects ({}) replace the branch when the mask targets the parent path
+ *   (or when switching from an inactive branch), OR clear only the specific leaf paths
+ *   emitted by buildUpdateMaskPaths when updating an already-active branch (preserving
+ *   untouched sibling fields like bid ceilings/floors).
  * - Non-empty plain objects update only specified leaf keys and preserve untouched siblings.
  * - Arrays and primitives replace the value directly.
  */
-function mergeNestedAfterWithBefore(beforeVal, afterVal) {
+function mergeNestedAfterWithBefore(beforeVal, afterVal, maskPathSet = null, currentPath = '') {
   if (!isPlainObject(afterVal)) {
     return afterVal;
   }
   const afterKeys = Object.keys(afterVal).filter(k => afterVal[k] !== undefined);
   if (afterKeys.length === 0) {
-    // Empty sub-object (e.g. manual_cpc: {}) sends parent path in update_mask -> replaces branch
+    if (!isPlainObject(beforeVal)) {
+      return {};
+    }
+    if (maskPathSet && currentPath) {
+      if (maskPathSet.has(currentPath)) {
+        return {};
+      }
+      const prefix = `${currentPath}.`;
+      const maskedLeaves = [...maskPathSet].filter(p => p.startsWith(prefix));
+      if (maskedLeaves.length > 0) {
+        const merged = structuredClone(beforeVal);
+        for (const leaf of maskedLeaves) {
+          deleteNestedPath(merged, leaf.slice(prefix.length));
+        }
+        return merged;
+      }
+    }
     return {};
   }
   if (!isPlainObject(beforeVal)) {
@@ -491,7 +527,8 @@ function mergeNestedAfterWithBefore(beforeVal, afterVal) {
 
   const merged = structuredClone(beforeVal);
   for (const key of afterKeys) {
-    merged[key] = mergeNestedAfterWithBefore(beforeVal[key], afterVal[key]);
+    const childPath = currentPath ? `${currentPath}.${key}` : key;
+    merged[key] = mergeNestedAfterWithBefore(beforeVal[key], afterVal[key], maskPathSet, childPath);
   }
   return merged;
 }
@@ -572,9 +609,10 @@ function extractOneofBefore(beforeRecord, group) {
 
 /**
  * Extract proposed setting of a oneof group from an update resource payload,
- * preserving untouched sibling fields when updating within the same active oneof branch.
+ * preserving untouched sibling fields when updating within the same active oneof branch
+ * according to the exact update_mask sent by apply_changes.
  */
-function extractOneofAfter(beforeRecord, afterResource, group) {
+function extractOneofAfter(beforeRecord, afterResource, group, maskPathSet = null) {
   const snapshot = {};
   for (const fieldName of group.fields) {
     if (afterResource[fieldName] === undefined) continue;
@@ -582,7 +620,7 @@ function extractOneofAfter(beforeRecord, afterResource, group) {
     const afterBranch = afterResource[fieldName];
     // Preserve untouched sibling fields only when the same nested branch was already active
     if (isPlainObject(beforeBranch) && isNonEmptyObject(beforeBranch) && isPlainObject(afterBranch)) {
-      snapshot[fieldName] = mergeNestedAfterWithBefore(beforeBranch, afterBranch);
+      snapshot[fieldName] = mergeNestedAfterWithBefore(beforeBranch, afterBranch, maskPathSet, fieldName);
     } else {
       snapshot[fieldName] = afterBranch;
     }
@@ -841,6 +879,7 @@ export async function buildOperationDiffs(customer, normalizedOps) {
 
     // operation === 'update'
     const normalizedAfter = normalizeRecordEnums(op.resource || {}, spec.enumFields);
+    const updateMaskPaths = new Set(buildUpdateMaskPaths(normalizedAfter, { entity }));
     const selectedRelativePaths = selectedPathsByEntity.get(entity) || new Set();
     const changes = [];
     const unreadFields = [];
@@ -858,7 +897,7 @@ export async function buildOperationDiffs(customer, normalizedOps) {
       changes.push({
         field: group.name,
         before: extractOneofBefore(beforeRecord, group),
-        after: sanitizeDiffValue(extractOneofAfter(beforeRecord, normalizedAfter, group)),
+        after: sanitizeDiffValue(extractOneofAfter(beforeRecord, normalizedAfter, group, updateMaskPaths)),
       });
     }
 
@@ -888,7 +927,7 @@ export async function buildOperationDiffs(customer, normalizedOps) {
             }
           }
           const mergedAfter = isPlainObject(beforeRecord[field]) && isPlainObject(afterVal)
-            ? mergeNestedAfterWithBefore(beforeRecord[field], afterVal)
+            ? mergeNestedAfterWithBefore(beforeRecord[field], afterVal, updateMaskPaths, field)
             : afterVal;
           changes.push({
             field,
@@ -901,7 +940,7 @@ export async function buildOperationDiffs(customer, normalizedOps) {
 
       const beforeVal = beforeRecord[field] !== undefined ? beforeRecord[field] : null;
       const mergedAfter = isPlainObject(beforeVal) && isPlainObject(afterVal)
-        ? mergeNestedAfterWithBefore(beforeVal, afterVal)
+        ? mergeNestedAfterWithBefore(beforeVal, afterVal, updateMaskPaths, field)
         : afterVal;
 
       changes.push({

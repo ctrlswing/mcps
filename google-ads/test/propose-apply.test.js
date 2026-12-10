@@ -6,6 +6,8 @@
 
 import { test, describe, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { enums, Customer } from 'google-ads-api';
 import {
   createProposalToken,
@@ -1584,5 +1586,172 @@ describe('Live-test regression fixes (field masks, micros display/warnings, unkn
       () => normalizeOperations([{ entity: 'campaign', operation: 'remove', resource: {} }]),
       /'remove' resource must be a non-empty resource_name string/
     );
+  });
+
+  test('tokens signed with stable GOOGLE_ADS_MCP_TOKEN_KEY cannot replay across restarts or other processes', () => {
+    const t0 = 1_700_000_000_000;
+    const ops = [
+      {
+        entity: 'campaign',
+        operation: 'create',
+        resource: {
+          name: 'Launch Campaign',
+          advertising_channel_type: 'SEARCH',
+          campaign_budget: 'customers/1234567890/campaignBudgets/1',
+          manual_cpc: {},
+          contains_eu_political_advertising: 'DOES_NOT_CONTAIN_EU_POLITICAL_ADVERTISING',
+        },
+      },
+    ];
+
+    // 1. Different instanceNonce with identical stable signing key MUST be rejected
+    const { token: proc1Token } = createProposalToken({
+      normalizedOperations: ops,
+      customerId: '1234567890',
+      loginCustomerId: '1111111111',
+      partialFailure: false,
+      signingKey: 'stable-shared-env-key',
+      instanceNonce: 'instance-process-a',
+      nowMs: t0,
+    });
+    assert.throws(
+      () => verifyAndConsumeProposalToken({
+        token: proc1Token,
+        normalizedOperations: ops,
+        customerId: '1234567890',
+        loginCustomerId: '1111111111',
+        partialFailure: false,
+        signingKey: 'stable-shared-env-key',
+        instanceNonce: 'instance-process-b',
+        nowMs: t0 + 1000,
+      }),
+      /does not match.*active server instance.*Call propose_changes again/
+    );
+
+    // 2. Real cross-process check: mint token in a separate Node process with GOOGLE_ADS_MCP_TOKEN_KEY
+    // and verify this process (with the exact same env key and an empty replay ledger) rejects it.
+    const tokenModulePath = fileURLToPath(new URL('../server/utils/proposal-token.js', import.meta.url));
+    const childEnv = { ...process.env, GOOGLE_ADS_MCP_TOKEN_KEY: 'stable-cross-process-secret' };
+    process.env.GOOGLE_ADS_MCP_TOKEN_KEY = 'stable-cross-process-secret';
+
+    const mintedInOtherProcess = execFileSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `import { createProposalToken } from ${JSON.stringify(tokenModulePath)};` +
+        `const res = createProposalToken({ normalizedOperations: ${JSON.stringify(ops)}, customerId: '1234567890', loginCustomerId: '1111111111', partialFailure: false, nowMs: ${t0} });` +
+        `process.stdout.write(res.token);`,
+      ],
+      { env: childEnv, encoding: 'utf8' }
+    ).trim();
+
+    assert.match(mintedInOtherProcess, /^v1\./);
+    assert.throws(
+      () => verifyAndConsumeProposalToken({
+        token: mintedInOtherProcess,
+        normalizedOperations: ops,
+        customerId: '1234567890',
+        loginCustomerId: '1111111111',
+        partialFailure: false,
+        nowMs: t0 + 1000,
+      }),
+      /does not match.*active server instance/
+    );
+  });
+
+  test('same-branch empty-object bidding diffs match buildUpdateMaskPaths (clearing only masked leaf while preserving ceilings/floors)', async () => {
+    const bsRn = 'customers/1234567890/biddingStrategies/900';
+    const campSameRn = 'customers/1234567890/campaigns/901';
+    const campSwitchRn = 'customers/1234567890/campaigns/902';
+
+    const mockCustomer = {
+      mutateResources: async () => ({ mutate_operation_responses: [], partial_failure_error: null }),
+      query: async (q) => {
+        if (q.includes('customer.currency_code')) return [{ customer: { currency_code: 'USD' } }];
+        if (q.includes('FROM bidding_strategy')) {
+          return [{
+            bidding_strategy: {
+              resource_name: bsRn,
+              name: 'Portfolio MaxConv',
+              status: enums.BiddingStrategyStatus.ENABLED,
+              type: enums.BiddingStrategyType.MAXIMIZE_CONVERSIONS,
+              maximize_conversions: {
+                target_cpa_micros: 12_000_000,
+                cpc_bid_ceiling_micros: 5_000_000,
+                cpc_bid_floor_micros: 1_000_000,
+              },
+            },
+          }];
+        }
+        if (q.includes('FROM campaign') && q.includes('WHERE campaign.resource_name IN')) {
+          return [
+            {
+              campaign: {
+                resource_name: campSameRn,
+                name: 'Same Branch Camp',
+                status: enums.CampaignStatus.ENABLED,
+                bidding_strategy_type: enums.BiddingStrategyType.TARGET_CPA,
+                target_cpa: {
+                  target_cpa_micros: 15_000_000,
+                  cpc_bid_ceiling_micros: 4_000_000,
+                },
+              },
+            },
+            {
+              campaign: {
+                resource_name: campSwitchRn,
+                name: 'Switch Branch Camp',
+                status: enums.CampaignStatus.ENABLED,
+                bidding_strategy_type: enums.BiddingStrategyType.TARGET_ROAS,
+                target_roas: { target_roas: 4.0, cpc_bid_ceiling_micros: 3_000_000 },
+              },
+            },
+          ];
+        }
+        return [];
+      },
+    };
+    const deps = { ...createMockRoutingDeps(mockCustomer), signingKey: 'empty-mask-diff-key' };
+
+    const prop = await proposeChanges(
+      {
+        customer_id: '1234567890',
+        operations: [
+          // Same-branch empty object on portfolio bidding_strategy: only target_cpa_micros is cleared!
+          { entity: 'bidding_strategy', operation: 'update', resource: { resource_name: bsRn, maximize_conversions: {} } },
+          // Same-branch empty object on campaign target_cpa: only target_cpa_micros is cleared, ceiling preserved!
+          { entity: 'campaign', operation: 'update', resource: { resource_name: campSameRn, target_cpa: {} } },
+          // Cross-branch switch from target_roas to maximize_conversions: {}: whole branch replaced cleanly!
+          { entity: 'campaign', operation: 'update', resource: { resource_name: campSwitchRn, maximize_conversions: {} } },
+        ],
+      },
+      deps
+    );
+
+    assert.equal(prop.isError, undefined);
+    const [opBs, opSame, opSwitch] = prop.structuredContent.operations;
+
+    const bsChange = opBs.changes.find(c => c.field === 'scheme');
+    assert.deepEqual(bsChange.after, {
+      maximize_conversions: {
+        cpc_bid_ceiling_micros: 5_000_000,
+        cpc_bid_floor_micros: 1_000_000,
+      },
+    });
+    assert.match(bsChange.display, /maximize_conversions\.target_cpa_micros: 12\.00 USD -> unset/);
+    assert.equal(/cpc_bid_ceiling_micros:.*-> unset/.test(bsChange.display), false);
+
+    const sameChange = opSame.changes.find(c => c.field === 'bidding_strategy');
+    assert.deepEqual(sameChange.after, {
+      target_cpa: {
+        cpc_bid_ceiling_micros: 4_000_000,
+      },
+    });
+
+    const switchChange = opSwitch.changes.find(c => c.field === 'bidding_strategy');
+    assert.deepEqual(switchChange.after, {
+      maximize_conversions: {},
+    });
   });
 });
