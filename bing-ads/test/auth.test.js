@@ -23,23 +23,29 @@ function jsonResponse(data, init = {}) {
   };
 }
 
-beforeEach(() => {
-  delete process.env.BING_ADS_TOKEN_STORE;
-  process.env.BING_ADS_CLIENT_ID = 'client-id';
-  process.env.BING_ADS_CLIENT_SECRET = 'client-secret';
-  process.env.BING_ADS_REFRESH_TOKEN = 'refresh-token-1';
-  process.env.BING_ADS_DEVELOPER_TOKEN = 'dev-token';
-  process.env.BING_ADS_CUSTOMER_ID = '999999';
-});
+// Early Node 20 runs file-level hooks once per suite. Scope fixtures to each test.
+function authSuite(name, tests) {
+  describe(name, () => {
+    beforeEach(() => {
+      delete process.env.BING_ADS_TOKEN_STORE;
+      process.env.BING_ADS_CLIENT_ID = 'client-id';
+      process.env.BING_ADS_CLIENT_SECRET = 'client-secret';
+      process.env.BING_ADS_REFRESH_TOKEN = 'refresh-token-1';
+      process.env.BING_ADS_DEVELOPER_TOKEN = 'dev-token';
+      process.env.BING_ADS_CUSTOMER_ID = '999999';
+    });
 
-afterEach(() => {
-  process.env = { ...ORIGINAL_ENV };
-  delete global.fetch;
-});
+    afterEach(() => {
+      process.env = { ...ORIGINAL_ENV };
+      delete global.fetch;
+    });
+    tests();
+  });
+}
 
 // ── validateEnvironment ──────────────────────────────────────
 
-describe('validateEnvironment', () => {
+authSuite('validateEnvironment', () => {
   test('passes when all required env vars are present', async () => {
     const { validateEnvironment } = await importFresh('../server/auth.js');
     const result = validateEnvironment();
@@ -88,7 +94,7 @@ describe('validateEnvironment', () => {
 
 // ── getAccessToken ───────────────────────────────────────────
 
-describe('getAccessToken', () => {
+authSuite('getAccessToken', () => {
   test('persists token rotations and uses the latest store across restarts', async (t) => {
     const dir = mkdtempSync(join(tmpdir(), 'ads-auth-'));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -285,7 +291,7 @@ describe('getAccessToken', () => {
 
 // ── refreshAccessToken ───────────────────────────────────────
 
-describe('refreshAccessToken', () => {
+authSuite('refreshAccessToken', () => {
   test('deduplicates concurrent refresh calls', async () => {
     let fetchCount = 0;
     global.fetch = async () => {
@@ -358,7 +364,7 @@ describe('refreshAccessToken', () => {
 
 // ── clearAuthCacheForTests ───────────────────────────────────
 
-describe('clearAuthCacheForTests', () => {
+authSuite('clearAuthCacheForTests', () => {
   test('forces re-fetch after clearing cache', async () => {
     let fetchCount = 0;
     global.fetch = async () => {

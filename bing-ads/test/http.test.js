@@ -42,25 +42,31 @@ function tokenThenApi(apiHandler) {
   };
 }
 
-beforeEach(() => {
-  delete process.env.BING_ADS_TOKEN_STORE;
-  process.env.BING_ADS_CLIENT_ID = 'client-id';
-  process.env.BING_ADS_CLIENT_SECRET = 'client-secret';
-  process.env.BING_ADS_REFRESH_TOKEN = 'refresh-token-1';
-  process.env.BING_ADS_DEVELOPER_TOKEN = 'dev-token';
-  process.env.BING_ADS_CUSTOMER_ID = '123456';
-  process.env.BING_ADS_ACCOUNT_ID = '999999';
-  clearAuthCacheForTests();
-});
+// Early Node 20 runs file-level hooks once per suite. Scope fixtures to each test.
+function httpSuite(name, tests) {
+  describe(name, () => {
+    beforeEach(() => {
+      delete process.env.BING_ADS_TOKEN_STORE;
+      process.env.BING_ADS_CLIENT_ID = 'client-id';
+      process.env.BING_ADS_CLIENT_SECRET = 'client-secret';
+      process.env.BING_ADS_REFRESH_TOKEN = 'refresh-token-1';
+      process.env.BING_ADS_DEVELOPER_TOKEN = 'dev-token';
+      process.env.BING_ADS_CUSTOMER_ID = '123456';
+      process.env.BING_ADS_ACCOUNT_ID = '999999';
+      clearAuthCacheForTests();
+    });
 
-afterEach(() => {
-  process.env = { ...ORIGINAL_ENV };
-  delete global.fetch;
-});
+    afterEach(() => {
+      process.env = { ...ORIGINAL_ENV };
+      delete global.fetch;
+    });
+    tests();
+  });
+}
 
 // ── BING_BASE_URLS ───────────────────────────────────────────
 
-describe('BING_BASE_URLS', () => {
+httpSuite('BING_BASE_URLS', () => {
   test('exports expected base URLs', async () => {
     const { BING_BASE_URLS } = await importFresh('../server/http.js');
 
@@ -73,7 +79,7 @@ describe('BING_BASE_URLS', () => {
 
 // ── Request headers ──────────────────────────────────────────
 
-describe('request headers', () => {
+httpSuite('request headers', () => {
   test('includes Authorization, DeveloperToken, and Content-Type', async () => {
     let capturedHeaders = null;
 
@@ -167,7 +173,7 @@ describe('request headers', () => {
 
 // ── Request body ─────────────────────────────────────────────
 
-describe('request body', () => {
+httpSuite('request body', () => {
   test('JSON-stringifies object bodies', async () => {
     let capturedBody = null;
 
@@ -241,7 +247,7 @@ describe('request body', () => {
 
 // ── Response parsing ─────────────────────────────────────────
 
-describe('response parsing', () => {
+httpSuite('response parsing', () => {
   test('parses JSON response with application/json content-type', async () => {
     global.fetch = tokenThenApi(() => jsonResponse({ result: 42 }));
 
@@ -312,7 +318,7 @@ describe('response parsing', () => {
 
 // ── 401 retry ────────────────────────────────────────────────
 
-describe('401 retry', () => {
+httpSuite('401 retry', () => {
   test('retries once on 401 then succeeds', async () => {
     let apiCallCount = 0;
     let tokenCount = 0;
@@ -430,7 +436,7 @@ describe('401 retry', () => {
 
 // ── Throttle retry ───────────────────────────────────────────
 
-describe('throttle retry (error code 117)', () => {
+httpSuite('throttle retry (error code 117)', () => {
   test('retries on error code 117 after delay', async () => {
     const originalSetTimeout = globalThis.setTimeout;
     globalThis.setTimeout = (fn) => originalSetTimeout(fn, 0);
@@ -517,7 +523,7 @@ describe('throttle retry (error code 117)', () => {
 
 // ── Error message extraction ─────────────────────────────────
 
-describe('error message extraction', () => {
+httpSuite('error message extraction', () => {
   test('extracts message from Errors array', async () => {
     global.fetch = async (url) => {
       if (url === TOKEN_URL) {

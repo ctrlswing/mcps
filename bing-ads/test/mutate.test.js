@@ -14,21 +14,27 @@ import {
 
 const ORIGINAL_ENV = { ...process.env };
 
-beforeEach(() => {
-  delete process.env.BING_ADS_READ_ONLY;
-  process.env.BING_ADS_ACCOUNT_ID = '123123123';
-  process.env.BING_ADS_CUSTOMER_ID = '456456456';
-});
+// Early Node 20 runs file-level hooks once per suite. Scope fixtures to each test.
+function mutationSuite(name, tests) {
+  describe(name, () => {
+    beforeEach(() => {
+      delete process.env.BING_ADS_READ_ONLY;
+      process.env.BING_ADS_ACCOUNT_ID = '123123123';
+      process.env.BING_ADS_CUSTOMER_ID = '456456456';
+    });
 
-afterEach(() => {
-  process.env = { ...ORIGINAL_ENV };
-});
+    afterEach(() => {
+      process.env = { ...ORIGINAL_ENV };
+    });
+    tests();
+  });
+}
 
 function parseResult(result) {
   return JSON.parse(result.content[0].text);
 }
 
-describe('mutate — dry run', () => {
+mutationSuite('mutate — dry run', () => {
   test('validates and previews a campaign update', async () => {
     const result = await mutate({
       operations: [{ entity: 'campaigns', update: { Id: 333, Status: 'Paused' } }],
@@ -147,7 +153,7 @@ describe('mutate — dry run', () => {
   });
 });
 
-describe('mutate — live execution', () => {
+mutationSuite('mutate — live execution', () => {
   test('creates campaigns and returns IDs', async () => {
     let capturedRequest = null;
 
