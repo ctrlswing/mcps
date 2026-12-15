@@ -1,6 +1,7 @@
 import { BING_BASE_URLS, bingRequest, sleep } from '../http.js';
 import { formatError, formatSuccess } from '../utils/response-format.js';
 import {
+  apiId,
   getAccountId,
   getCustomerId,
   validateDateRange,
@@ -110,9 +111,16 @@ function buildReportRequest(params, accountId) {
   const aggregation = params.aggregation || 'Daily';
   validateEnum(aggregation, AGGREGATION_OPTIONS, 'aggregation');
 
-  const columns = Array.isArray(params.columns) && params.columns.length > 0
-    ? params.columns
-    : DEFAULT_COLUMNS[params.report_type];
+  if (params.columns !== undefined && (!Array.isArray(params.columns)
+    || params.columns.some(column => typeof column !== 'string' || !column.trim()))) {
+    throw new Error('Invalid columns: use a list of Microsoft report column names');
+  }
+  const columns = [...(params.columns?.length ? params.columns : DEFAULT_COLUMNS[params.report_type])];
+  // Microsoft silently uses Summary if a time-series request omits TimePeriod.
+  if (aggregation !== 'Summary' && !columns.includes('TimePeriod')) columns.unshift('TimePeriod');
+  if (aggregation === 'Summary' && columns.includes('TimePeriod')) {
+    throw new Error('Invalid columns: remove TimePeriod for Summary aggregation');
+  }
 
   return {
     ReportRequest: {
@@ -127,7 +135,7 @@ function buildReportRequest(params, accountId) {
       Aggregation: aggregation,
       Columns: columns,
       Scope: {
-        AccountIds: [Number(accountId)]
+        AccountIds: [apiId(accountId, 'account_id')]
       },
       Time: {
         PredefinedTime: dateRange
@@ -195,11 +203,11 @@ function isAllowedDownloadHost(hostname) {
 
 async function defaultDownloadReport(downloadUrl) {
   const parsed = new URL(downloadUrl);
-  if (parsed.protocol !== 'https:' || !isAllowedDownloadHost(parsed.hostname)) {
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.port || !isAllowedDownloadHost(parsed.hostname)) {
     throw new Error('Report download URL does not match expected Microsoft Advertising domain');
   }
 
-  const response = await fetch(downloadUrl, { method: 'GET' });
+  const response = await fetch(downloadUrl, { method: 'GET', redirect: 'error', signal: AbortSignal.timeout(60_000) });
   if (!response.ok) {
     throw new Error(`Report download failed (${response.status})`);
   }
@@ -218,6 +226,10 @@ export async function report(params = {}, dependencies = {}) {
   try {
     const accountId = getAccountId(params);
     const customerId = getCustomerId(params);
+    if (params.limit !== undefined && (!Number.isInteger(params.limit) || params.limit < 1)) {
+      throw new Error('Invalid limit: expected a positive integer');
+    }
+    const limit = Math.min(params.limit ?? 100, 10000);
     const reportRequest = buildReportRequest(params, accountId);
     const context = { accountId, customerId };
 
@@ -243,28 +255,33 @@ export async function report(params = {}, dependencies = {}) {
           reportRequestId,
           accountId,
           customerId,
-          rowCount: 0
+          rowCount: 0,
+          aggregation: reportRequest.ReportRequest.Aggregation,
+          limit,
+          truncated: false
         }
       });
     }
 
     const zipBuffer = await downloadReport(downloadUrl);
     const csv = extractCsvFromZip(zipBuffer);
-    const MAX_REPORT_ROWS = 10000;
-    const limit = typeof params.limit === 'number' && params.limit > 0
-      ? Math.min(params.limit, MAX_REPORT_ROWS)
-      : 100;
-    const rows = parseCsv(csv, { limit });
+    const rows = parseCsv(csv, { limit: limit + 1 });
+    const truncated = rows.length > limit;
+    if (truncated) rows.pop();
 
     return formatSuccess({
-      summary: `Generated ${params.report_type} report with ${rows.length} rows`,
+      summary: `Generated ${params.report_type} report with ${rows.length} rows${truncated ? ' (truncated)' : ''}`,
       data: rows,
       metadata: {
         reportType: params.report_type,
         reportRequestId,
         accountId,
         customerId,
-        rowCount: rows.length
+        rowCount: rows.length,
+        aggregation: reportRequest.ReportRequest.Aggregation,
+        limit,
+        truncated,
+        warnings: truncated ? ['Report truncated. Increase limit or narrow the reporting period before computing totals.'] : []
       }
     });
   } catch (error) {

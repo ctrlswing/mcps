@@ -1,6 +1,6 @@
 import { bingRequest, BING_BASE_URLS } from '../http.js';
 import { formatError, formatSuccess } from '../utils/response-format.js';
-import { getCustomerId } from '../utils/validation.js';
+import { apiId, getCustomerId } from '../utils/validation.js';
 
 const ACCOUNTS_INFO_URL = `${BING_BASE_URLS.customerManagement}/AccountsInfo/Query`;
 
@@ -20,7 +20,7 @@ export async function listAccounts(params = {}, dependencies = {}) {
   try {
     const customerId = getCustomerId(params);
     const body = {
-      CustomerId: Number(customerId),
+      CustomerId: apiId(customerId, 'customer_id'),
       OnlyParentAccounts: false
     };
 

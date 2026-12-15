@@ -7,7 +7,7 @@
 
 import { withResolvedCustomer, getCredentials, getCredentialCacheKey } from '../auth.js';
 import { formatError, redactSecrets } from '../utils/response-format.js';
-import { getCustomerId } from '../utils/validation.js';
+import { getMutationContext } from '../utils/validation.js';
 import {
   normalizeOperations,
   extractPartialFailureErrors,
@@ -218,13 +218,12 @@ export const PROPOSE_CHANGES_OUTPUT_SCHEMA = {
  */
 export async function proposeChanges(params = {}, _deps = {}) {
   try {
-    const customerId = getCustomerId(params);
-    const partialFailure = Boolean(params.partial_failure); // default: false (all-or-nothing)
+    const { customerId, partialFailure } = getMutationContext(params);
     const maxOps = _deps.maxOperations ?? MAX_OPERATIONS_PER_PROPOSAL;
 
     const { operations: normalizedOps, warnings: transformWarnings } = normalizeOperations(
       params.operations,
-      { maxOperations: maxOps }
+      { maxOperations: maxOps, customerId }
     );
 
     // Validate with Google Ads (validate_only=true). Also capture the resolved customer
@@ -247,7 +246,10 @@ export async function proposeChanges(params = {}, _deps = {}) {
     );
 
     // Issue NO token if Google validation reported any partial_failure_error
-    const validationErrors = extractPartialFailureErrors(validationResponse?.partial_failure_error);
+    if (!validationResponse || typeof validationResponse !== 'object' || Array.isArray(validationResponse)) {
+      throw new Error('Missing Google validation response. No token issued.');
+    }
+    const validationErrors = extractPartialFailureErrors(validationResponse.partial_failure_error);
     if (validationErrors.length > 0) {
       return formatError({
         message: `Validation failed with ${validationErrors.length} error(s) — no token issued.`,

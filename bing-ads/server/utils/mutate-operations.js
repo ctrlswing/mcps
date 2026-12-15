@@ -1,5 +1,5 @@
 import { BING_BASE_URLS } from '../http.js';
-import { validateArray, validateOneOf } from './validation.js';
+import { apiId, validateArray, validateId, validateOneOf } from './validation.js';
 
 const ACTION_KEYS = ['create', 'update', 'remove'];
 const SHOPPING_CAMPAIGN_TYPE = 'Shopping';
@@ -109,14 +109,18 @@ function getShoppingSetting(settings) {
   }) || null;
 }
 
+function shoppingPriority(value) {
+  if (typeof value !== 'string') return value;
+  const label = value.trim().toLowerCase();
+  const named = ['low', 'medium', 'high'].indexOf(label);
+  if (named !== -1) return named;
+  return /^[0-4]$/.test(label) ? Number(label) : NaN;
+}
+
 function validateCampaignBody(body, action, index, errors) {
-  if (body.CampaignType !== SHOPPING_CAMPAIGN_TYPE) {
-    return;
-  }
-
   const shoppingSetting = getShoppingSetting(body.Settings);
-
-  if (!shoppingSetting) {
+  const shoppingCreate = action === 'create' && body.CampaignType === SHOPPING_CAMPAIGN_TYPE;
+  if (shoppingCreate && !shoppingSetting) {
     errors.push({
       index,
       message: 'Shopping campaign operations require Settings with a ShoppingSetting object'
@@ -124,19 +128,18 @@ function validateCampaignBody(body, action, index, errors) {
     return;
   }
 
-  if (action === 'create') {
-    if (shoppingSetting.StoreId === undefined || shoppingSetting.StoreId === null || shoppingSetting.StoreId === '') {
-      errors.push({
-        index,
-        message: 'Shopping campaign create requires ShoppingSetting.StoreId'
-      });
-    }
-
-    if (shoppingSetting.Priority === undefined || shoppingSetting.Priority === null || shoppingSetting.Priority === '') {
-      errors.push({
-        index,
-        message: 'Shopping campaign create requires ShoppingSetting.Priority'
-      });
+  if (!shoppingSetting) return;
+  if (shoppingCreate || shoppingSetting.StoreId !== undefined) {
+    try { validateId(shoppingSetting.StoreId, 'ShoppingSetting.StoreId'); }
+    catch (error) { errors.push({ index, message: error.message }); }
+  }
+  if (shoppingCreate || shoppingSetting.Priority !== undefined) {
+    const priority = shoppingPriority(shoppingSetting.Priority);
+    const allowed = body.CampaignType === 'PerformanceMax' ? [4]
+      : body.SubType === 'ShoppingSmartAds' ? [3]
+      : shoppingCreate ? [0, 1, 2] : [0, 1, 2, 3, 4];
+    if (!allowed.includes(priority)) {
+      errors.push({ index, message: `Invalid ShoppingSetting.Priority. Expected ${allowed.join(', ')} for this campaign type.` });
     }
   }
 }
@@ -155,10 +158,12 @@ function transformCampaignForApi(campaign) {
         return setting;
       }
 
-      return {
-        ...setting,
-        Type: normalizeSettingType(setting.Type)
-      };
+      const Type = normalizeSettingType(setting.Type);
+      const result = { ...setting, Type };
+      if (Type === 'ShoppingSetting' && setting.Priority !== undefined) {
+        result.Priority = shoppingPriority(setting.Priority);
+      }
+      return result;
     });
   }
 
@@ -193,7 +198,7 @@ export function validateOperations(ops, accountId) {
   for (let i = 0; i < ops.length; i++) {
     const op = ops[i];
 
-    if (!op.entity) {
+    if (!isPlainObject(op) || !op.entity) {
       errors.push({ index: i, message: 'Missing required field: entity' });
       continue;
     }
@@ -218,26 +223,29 @@ export function validateOperations(ops, accountId) {
     }
 
     const body = op[action];
-    if (!body || typeof body !== 'object') {
+    if (!isPlainObject(body) || Object.keys(body).length === 0) {
       errors.push({ index: i, message: `"${action}" must be a non-empty object` });
       continue;
     }
 
-    // Validate parent field for non-campaign entities
+    const checkId = (field) => {
+      try { validateId(body[field], field); }
+      catch (error) { errors.push({ index: i, message: error.message }); }
+    };
+    if (config.parentField) checkId(config.parentField);
     if (op.entity === 'negative_keywords') {
-      if (!body.entity_id) {
-        errors.push({ index: i, message: 'negative_keywords operations require entity_id' });
+      if (!['Campaign', 'AdGroup'].includes(body.entity_type)) {
+        errors.push({ index: i, message: 'negative_keywords require entity_type Campaign or AdGroup' });
       }
-      if (!body.entity_type) {
-        errors.push({ index: i, message: 'negative_keywords operations require entity_type' });
+      if (action === 'create' && (typeof body.Text !== 'string' || !body.Text.trim()
+        || !['Phrase', 'Exact'].includes(body.MatchType))) {
+        errors.push({ index: i, message: 'Negative keywords require Text and MatchType Phrase or Exact' });
       }
-    } else if (config.parentField && !body[config.parentField]) {
-      errors.push({ index: i, message: `${op.entity} operations require ${config.parentField}` });
     }
 
-    // Validate Id for update/remove (except negative_keywords remove uses entity_id)
-    if ((action === 'update' || action === 'remove') && op.entity !== 'negative_keywords' && !body.Id) {
-      errors.push({ index: i, message: `"${action}" requires Id field` });
+    if (action === 'update' || action === 'remove') {
+      if (body.Id === undefined) errors.push({ index: i, message: `"${action}" requires Id field` });
+      else checkId('Id');
     }
 
     if (op.entity === 'campaigns') {
@@ -379,9 +387,9 @@ function transformAdForApi(ad) {
 // Seed a request body with the account or parent entity key expected by the API.
 function seedParentKey(entity, items, config, accountId) {
   if (entity === 'campaigns') {
-    return { AccountId: Number(accountId) };
+    return { AccountId: apiId(accountId, 'account_id') };
   }
-  return { [config.parentApiKey]: Number(items[0].body[config.parentField]) };
+  return { [config.parentApiKey]: apiId(items[0].body[config.parentField], config.parentField) };
 }
 
 function buildCreateUpdateRequest(group, accountId, config, endpoint) {
@@ -416,7 +424,7 @@ function buildCreateUpdateRequest(group, accountId, config, endpoint) {
 function buildDeleteRequest(group, accountId, config, endpoint) {
   const { entity, items } = group;
 
-  const ids = items.map(({ body }) => Number(body.Id));
+  const ids = items.map(({ body }) => apiId(body.Id, 'Id'));
   const requestBody = seedParentKey(entity, items, config, accountId);
   requestBody[config.deleteIdsKey] = ids;
 
@@ -430,119 +438,76 @@ function buildDeleteRequest(group, accountId, config, endpoint) {
 function buildNegativeKeywordRequest(group, endpoint) {
   const { action, items } = group;
 
-  if (action === 'create') {
-    // Group negative keywords by entity_id+entity_type
-    const entityMap = new Map();
-    for (const { body } of items) {
-      const key = `${body.entity_type}:${body.entity_id}`;
-      if (!entityMap.has(key)) {
-        entityMap.set(key, {
-          EntityId: Number(body.entity_id),
-          EntityType: body.entity_type,
-          NegativeKeywords: []
-        });
-      }
-      entityMap.get(key).NegativeKeywords.push({
-        Text: body.Text,
-        MatchType: body.MatchType
-      });
-    }
-
-    return {
-      url: endpoint.url,
-      method: endpoint.method,
-      body: {
-        EntityNegativeKeywords: Array.from(entityMap.values())
-      }
-    };
-  }
-
-  // remove action
-  const entityMap = new Map();
-  for (const { body } of items) {
-    const key = `${body.entity_type}:${body.entity_id}`;
-    if (!entityMap.has(key)) {
-      entityMap.set(key, {
-        EntityId: Number(body.entity_id),
-        EntityType: body.entity_type,
-        NegativeKeywordIds: []
-      });
-    }
-    entityMap.get(key).NegativeKeywordIds.push(Number(body.Id));
-  }
-
+  // Microsoft accepts one campaign/ad group per request. Both actions use
+  // NegativeKeywords objects. NegativeKeywordIds is a response field only.
+  const { entity_id, entity_type } = items[0].body;
   return {
     url: endpoint.url,
     method: endpoint.method,
     body: {
-      EntityNegativeKeywords: Array.from(entityMap.values())
+      EntityNegativeKeywords: [{
+        EntityId: apiId(entity_id, 'entity_id'),
+        EntityType: entity_type,
+        NegativeKeywords: items.map(({ body }) => action === 'create'
+          ? { Text: body.Text, MatchType: body.MatchType }
+          : { Id: apiId(body.Id, 'Id') })
+      }]
     }
   };
 }
 
-function indexErrors(errors) {
-  const errorsByIndex = new Map();
-  for (const err of errors) {
-    errorsByIndex.set(err.Index, err);
-  }
-  return errorsByIndex;
+function failed(index, error) {
+  return {
+    index, success: false,
+    error: {
+      code: error?.Code ?? 0,
+      message: error?.Message || 'Microsoft did not confirm this operation. Check live state before retrying.',
+      error_code: error?.ErrorCode || 'UnconfirmedResult'
+    }
+  };
 }
 
-// Map batch positions back to original operation indices, marking failures from
-// positional errors. When idArray is provided (create actions), successful
-// results include the created entity id.
-function mapIndicesToResults(indices, errorsByIndex, idArray = null) {
-  return indices.map((originalIndex, position) => {
-    const error = errorsByIndex.get(position);
-    if (error) {
-      return {
-        index: originalIndex,
-        success: false,
-        error: { code: error.Code, message: error.Message, error_code: error.ErrorCode }
-      };
-    }
-
-    if (idArray) {
-      return {
-        index: originalIndex,
-        success: true,
-        id: idArray[position] != null ? String(idArray[position]) : null
-      };
-    }
-
-    return { index: originalIndex, success: true };
-  });
-}
-
-/**
- * Normalize an API response back into per-operation results, mapped to original indices.
- */
+/** Map Microsoft batch positions back to the original input order. */
 export function normalizeResponse(response, entity, action, indices) {
-  if (entity === 'negative_keywords') {
-    return normalizeNegativeKeywordResponse(response, action, indices);
+  if (!isPlainObject(response)) return indices.map(index => failed(index));
+  const topError = response.Errors?.[0] || response.OperationErrors?.[0] || response.BatchErrors?.[0];
+  if (topError) return indices.map(index => failed(index, topError));
+
+  const negative = entity === 'negative_keywords';
+  const errors = [...(response.PartialErrors || [])];
+  if (negative) {
+    for (const parent of response.NestedPartialErrors || []) {
+      if (!parent) continue;
+      if (!parent.BatchErrors?.length || parent.Code || parent.ErrorCode) {
+        return indices.map(index => failed(index, parent));
+      }
+      errors.push(...parent.BatchErrors);
+    }
+  }
+  const errorsByIndex = new Map();
+  for (const error of errors) {
+    if (error == null) continue;
+    const position = error.Index;
+    if (!Number.isInteger(position) || position < 0 || position >= indices.length) {
+      return indices.map(index => failed(index, error));
+    }
+    errorsByIndex.set(position, error);
   }
 
-  const config = ENTITY_CONFIG[entity];
-  const errorsByIndex = indexErrors(response?.PartialErrors || []);
-
-  if (action === 'create') {
-    return mapIndicesToResults(indices, errorsByIndex, response?.[config.idArrayKey] || []);
-  }
-
-  // update or remove — success inferred from absence of error at position
-  return mapIndicesToResults(indices, errorsByIndex);
-}
-
-function normalizeNegativeKeywordResponse(response, action, indices) {
-  if (action === 'create') {
-    // Flatten IDs across entity groups and errors across nested batches
-    const allIds = (response?.NegativeKeywordIds || []).flatMap((group) => group?.Ids || []);
-    const nestedErrors = (response?.NestedPartialErrors || []).flatMap((nested) => nested?.BatchErrors || []);
-    return mapIndicesToResults(indices, indexErrors(nestedErrors), allIds);
-  }
-
-  // remove — only partial errors
-  return mapIndicesToResults(indices, indexErrors(response?.PartialErrors || []));
+  const ids = negative ? response.NegativeKeywordIds?.[0]?.Ids : response[ENTITY_CONFIG[entity].idArrayKey];
+  return indices.map((index, position) => {
+    if (errorsByIndex.has(position)) return failed(index, errorsByIndex.get(position));
+    if (action === 'create') {
+      if (!Array.isArray(ids)) return failed(index);
+      try { return { index, success: true, id: validateId(ids[position], 'created Id') }; }
+      catch { return failed(index); }
+    }
+    // The documented update/delete response has a nullable error list.
+    if (!Object.hasOwn(response, 'PartialErrors') && !(negative && Object.hasOwn(response, 'NestedPartialErrors'))) {
+      return failed(index);
+    }
+    return { index, success: true };
+  });
 }
 
 /**

@@ -184,9 +184,10 @@ export function formatSuccess({ summary, data, metadata = {}, structuredContent 
  * Format an error as an MCP tool result (`isError: true`) preserving Google's
  * real error details with credentials redacted.
  * @param {any} error - Original error
+ * @param {Object} [result] - Optional per-operation results from a failed apply
  * @returns {Object} MCP tool error response
  */
-export function formatError(error) {
+export function formatError(error, { data, metadata } = {}) {
   const details = extractGoogleAdsErrorDetails(error);
 
   let message = '';
@@ -245,6 +246,8 @@ export function formatError(error) {
       text: JSON.stringify({
         success: false,
         error: errorPayload,
+        data,
+        metadata,
       })
     }]
   };

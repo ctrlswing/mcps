@@ -139,7 +139,7 @@ function computeProposalHmac({
 
 function pruneExpiredUsedTokens(nowSec) {
   for (const [tok, exp] of usedTokens.entries()) {
-    if (exp < nowSec) {
+    if (exp <= nowSec) {
       usedTokens.delete(tok);
     }
   }
@@ -267,7 +267,7 @@ export function verifyAndConsumeProposalToken({
     );
   }
 
-  if (nowSec > expiresAtSec) {
+  if (nowSec >= expiresAtSec) {
     throw new Error('Proposal token has expired. Call propose_changes again.');
   }
 

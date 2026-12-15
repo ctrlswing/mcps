@@ -3,11 +3,20 @@
 [![npm version](https://badge.fury.io/js/@ctrlswing%2Fgoogle-ads-mcp.svg)](https://www.npmjs.com/package/@ctrlswing/google-ads-mcp)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
-MCP server for Google Ads API (v26) access via GAQL (Google Ads Query Language) and two-step propose/apply mutations. Built by a practitioner managing 25+ ad accounts daily — not a demo.
+MCP server for Google Ads API v26 with GAQL queries and two-step writes.
 
 Built by Jackson Dean at [ctrlswing](https://ctrlswing.com) — agent-native workflows and tools for e-commerce search and shopping.
 
 Requires Node.js >= 22.12.
+
+## Upgrading from 1.x
+
+- Replace `mutate` with `propose_changes`. Review the returned customer, manager, changes and warnings. To execute an approved change, call `apply_changes` in the same server process with the original arguments and the returned `token`. A restart invalidates outstanding proposals.
+- Send a JSON boolean for `partial_failure`. The new default is `false`. Each operation must have a single action. Use the target customer's resource name on updates and removals.
+- Read `data.fields` and positional `data.rows` together. Money in micros stays in micros. Check `metadata.query_truncated` before computing totals.
+- Specify `login_customer_id` to force a manager. The environment setting is now a preference. Use `describe_resource` for field discovery. The old prompts and static GAQL resource are no longer exposed.
+
+If a write times out or returns no confirmed results, check the live state before proposing another change. A token prevents reusing one proposal. A new proposal can repeat an earlier write.
 
 ## What It Does
 

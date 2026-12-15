@@ -155,7 +155,7 @@ export function inferEntityFromResourceName(resourceName) {
   }
   if (parts.length >= 3 && parts[0] === 'customers') {
     const resourceType = parts[2];
-    return RESOURCE_PATH_TO_ENTITY[resourceType] || null;
+    return Object.hasOwn(RESOURCE_PATH_TO_ENTITY, resourceType) ? RESOURCE_PATH_TO_ENTITY[resourceType] : null;
   }
   return null;
 }
@@ -262,11 +262,14 @@ function processCampaignCreate(resource, index) {
     );
   }
 
-  const hasBiddingStrategy = CAMPAIGN_BIDDING_STRATEGIES.some(
-    field => processedResource[field] !== undefined
+  const strategies = CAMPAIGN_BIDDING_STRATEGIES.filter(
+    field => processedResource[field] != null
   );
 
-  if (!hasBiddingStrategy) {
+  if (strategies.length > 1) {
+    throw new Error(`Operation ${index}: Campaign CREATE requires exactly one bidding strategy.`);
+  }
+  if (strategies.length === 0) {
     throw new Error(
       `Operation ${index}: Campaign CREATE requires a bidding strategy. ` +
       `Set one of: ${CAMPAIGN_BIDDING_STRATEGIES.join(', ')}`
@@ -342,6 +345,10 @@ function transformToOpteoFormat(operation, index) {
     entity = operation._entity;
   }
 
+  if (operation._entity !== undefined && (typeof operation._entity !== 'string'
+    || !ENTITY_NAME_PATTERN.test(operation._entity) || operation._entity !== entity)) {
+    throw new Error(`Operation ${index}: Invalid or conflicting _entity hint.`);
+  }
   if (!entity) {
     throw new Error(
       `Operation ${index}: Could not infer entity type. Please use Opteo format: ` +
@@ -392,10 +399,10 @@ function transformToOpteoFormat(operation, index) {
  * transforms standard format operations.
  *
  * @param {Array} operations - Array of operations (mixed formats allowed)
- * @param {{ maxOperations?: number }} [options]
+ * @param {{ maxOperations?: number, customerId?: string }} [options]
  * @returns {{ operations: Array, warnings: Array }}
  */
-export function normalizeOperations(operations, { maxOperations } = {}) {
+export function normalizeOperations(operations, { maxOperations, customerId } = {}) {
   if (!Array.isArray(operations) || operations.length === 0) {
     throw new Error('operations array is required and must contain at least one operation');
   }
@@ -411,9 +418,14 @@ export function normalizeOperations(operations, { maxOperations } = {}) {
 
   for (let i = 0; i < operations.length; i++) {
     const op = operations[i];
+    const actionKeys = op && typeof op === 'object'
+      ? [...VALID_OPERATIONS].filter(key => Object.hasOwn(op, key)) : [];
+    if (actionKeys.length > 1 || (actionKeys.length && ('operation' in op || 'resource' in op || 'entity' in op))) {
+      throw new Error(`Operation ${i}: Specify exactly one action and use only one operation format.`);
+    }
 
     if (isOpteoFormat(op)) {
-      const operationType = op.operation || 'create';
+      const operationType = op.operation === undefined ? 'create' : op.operation;
       if (!ENTITY_NAME_PATTERN.test(op.entity)) {
         throw new Error(`Operation ${i}: Invalid entity name "${op.entity}"`);
       }
@@ -478,6 +490,20 @@ export function normalizeOperations(operations, { maxOperations } = {}) {
     }
   }
 
+  if (customerId) {
+    for (const [i, op] of normalizedOps.entries()) {
+      const name = op.operation === 'remove' ? op.resource : op.resource.resource_name;
+      if (op.operation === 'update' && !name) {
+        throw new Error(`Operation ${i}: update requires resource_name.`);
+      }
+      // Only the mutation target must belong to this customer. Nested references
+      // can legitimately refer to a manager's shared resources.
+      if (name !== undefined && (typeof name !== 'string' ||
+        (name !== `customers/${customerId}` && !name.startsWith(`customers/${customerId}/`)))) {
+        throw new Error(`Operation ${i}: target resource_name must belong to customer_id ${customerId}.`);
+      }
+    }
+  }
   return { operations: normalizedOps, warnings };
 }
 
@@ -530,8 +556,13 @@ export function extractIdFromResourceName(resourceName) {
  */
 export function extractPartialFailureErrors(partialFailureError) {
   if (!partialFailureError) return [];
-  const rawList = partialFailureError.errors || partialFailureError.details || [];
-  if (!Array.isArray(rawList) || rawList.length === 0) return [];
+  const rawList = partialFailureError.errors?.length ? partialFailureError.errors : partialFailureError.details;
+  if (!Array.isArray(rawList) || rawList.length === 0) {
+    if (!partialFailureError.code && !partialFailureError.message &&
+        (Array.isArray(partialFailureError.errors) || Array.isArray(partialFailureError.details))) return [];
+    return extractGoogleAdsErrorDetails({ errors: [{ message: partialFailureError.message || 'Undecoded partial failure from Google Ads',
+      code: partialFailureError.code }] });
+  }
   return extractGoogleAdsErrorDetails({ errors: rawList }).map(entry => ({
     message: entry.message,
     ...(entry.error_code !== undefined ? { error_code: entry.error_code } : {}),

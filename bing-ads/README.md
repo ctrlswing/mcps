@@ -13,9 +13,11 @@ Built by Jackson Dean at [ctrlswing](https://ctrlswing.com) — agent-native wor
 - **List Merchant Center products** with feed URLs, pricing, and availability
 - **Query entities** — campaigns, ad groups, keywords, ads with normalized output
 - **Pull reports** — campaign, ad group, keyword, ad, search query, account, asset group performance with configurable date ranges and aggregation
-- **Mutate entities** — campaigns, ad groups, keywords, ads with dry-run preview and explicit approval
+- **Preview or apply changes** to campaigns, ad groups, keywords, ads and negative keywords
 
 ## Installation
+
+Use Node.js 20 or later. Node.js 22.12+ runs both ctrlswing Ads servers.
 
 ### Standalone Use
 
@@ -38,7 +40,7 @@ bing-ads-mcp
 |----------|-------------|
 | `BING_ADS_DEVELOPER_TOKEN` | Microsoft Advertising API Developer Token |
 | `BING_ADS_CLIENT_ID` | OAuth 2.0 Client ID from Azure AD |
-| `BING_ADS_REFRESH_TOKEN` | OAuth 2.0 Refresh Token |
+| `BING_ADS_REFRESH_TOKEN` | OAuth refresh token with `msads.manage` and `offline_access`. Optional if the token store already contains a token. |
 
 ### Optional
 
@@ -47,6 +49,10 @@ bing-ads-mcp
 | `BING_ADS_CLIENT_SECRET` | OAuth 2.0 Client Secret (required for confidential client apps, omit for public client apps) |
 | `BING_ADS_CUSTOMER_ID` | Default Customer ID |
 | `BING_ADS_ACCOUNT_ID` | Default Account ID |
+| `BING_ADS_READ_ONLY` | Set to `true` to hide and disable `mutate`. Omit or set to `false` to enable it. |
+| `BING_ADS_TOKEN_STORE` | Absolute path to a private JSON file containing a `refresh_token` string. Keep it outside the repository. |
+
+For a local token store, use a private directory that already exists. A stored value takes precedence over the environment token. To initialize a missing file, set the environment token for the first refresh. When Microsoft rotates the token, the server replaces the file atomically with owner-only permissions. If the configured store is invalid or cannot be written, the request stops before contacting the ads API. Without a store, rotations last for the current process only.
 
 ## Tools
 
@@ -127,7 +133,9 @@ Generate performance reports with configurable date ranges, aggregation, and col
 - `date_range` (string): Predefined range — `Today`, `Yesterday`, `LastSevenDays`, `ThisWeek`, `LastWeek`, `Last14Days`, `Last30Days`, `LastFourWeeks`, `ThisMonth`, `LastMonth`, `LastThreeMonths`, `LastSixMonths`, `ThisYear`, `LastYear` (default: `LastSevenDays`)
 - `aggregation` (string, optional): `Summary`, `Daily`, `Weekly`, `Monthly`, or `Hourly` (default: Daily)
 - `columns` (array, optional): Custom column list (sensible defaults per report type)
-- `limit` (integer, optional): Max rows to return (default: 100)
+- `limit` (positive integer, optional) defaults to 100 and is capped at 10,000.
+
+Time-series reports include `TimePeriod` so Microsoft honors the requested aggregation. Omit this column for `Summary`. If `metadata.truncated` is true, increase the limit or narrow the reporting period before totaling rows.
 
 **Example:**
 ```json
@@ -141,18 +149,22 @@ Generate performance reports with configurable date ranges, aggregation, and col
 
 ### mutate
 
-Execute write operations on Microsoft Advertising entities. Dry-run enabled by default.
+Preview changes locally by default. This checks the request structure without calling Microsoft. Only the JSON boolean `dry_run: false` sends changes. Check account access and review the preview before executing.
 
 **Parameters:**
 - `operations` (array, required): Mutation operations
 - `account_id` (string, optional)
 - `customer_id` (string, optional)
-- `partial_failure` (boolean, optional): Enable partial failure mode (default: true)
+- `partial_failure` (boolean, optional) defaults to `true`. Set it to `false` to stop sending later groups after an error. Earlier groups and successful items in a partially failed batch can still be applied.
 - `dry_run` (boolean, optional): Validate without executing (default: true)
 
 **Supported entities:** campaigns, ad_groups, keywords, ads, negative_keywords
 
-**Supported operations:** create, update, remove
+Campaigns, ad groups, ads and keywords support create, update and remove. Negative keywords support create and remove. Use positive decimal IDs, with large IDs passed as strings.
+
+- For Shopping campaigns, use `Settings` with a `ShoppingSetting`, `StoreId` and `Priority`. Standard Shopping accepts 0, 1 or 2, or Low, Medium or High. Smart Shopping uses 3. Performance Max uses 4 when a shopping priority is specified.
+- For negative keywords, supply `entity_type` (Campaign or AdGroup) and `entity_id`. Include `Text` and `MatchType` (Exact or Phrase) for creates, or the keyword's `Id` for removals.
+- Check the per-operation results and the succeeded, failed and skipped counts before retrying. If a request times out, verify live state first.
 
 Each operation object has `entity` plus one action key (`create`, `update`, or `remove`) whose value is the payload object.
 
@@ -168,7 +180,7 @@ Each operation object has `entity` plus one action key (`create`, `update`, or `
       }
     }
   ],
-  "dry_run": false
+  "dry_run": true
 }
 ```
 

@@ -1,6 +1,7 @@
 import { BING_BASE_URLS, bingRequest } from '../http.js';
 import { formatError, formatSuccess } from '../utils/response-format.js';
 import {
+  apiId,
   getAccountId,
   getCustomerId,
   validateEnum,
@@ -96,7 +97,7 @@ function buildEntityRequest(entity, params, accountId) {
     const campaignType = params.campaign_type || 'Search,Shopping,DynamicSearchAds,Audience,PerformanceMax';
     return {
       body: {
-        AccountId: Number(accountId),
+        AccountId: apiId(accountId, 'account_id'),
         CampaignType: campaignType,
         ReturnAdditionalFields: 'BidStrategyId'
       },
@@ -108,7 +109,7 @@ function buildEntityRequest(entity, params, accountId) {
     validateRequired(params, ['campaign_id']);
     return {
       body: {
-        CampaignId: Number(params.campaign_id)
+        CampaignId: apiId(params.campaign_id, 'campaign_id')
       },
       normalize: normalizeAdGroup
     };
@@ -118,7 +119,7 @@ function buildEntityRequest(entity, params, accountId) {
     validateRequired(params, ['ad_group_id']);
     return {
       body: {
-        AdGroupId: Number(params.ad_group_id)
+        AdGroupId: apiId(params.ad_group_id, 'ad_group_id')
       },
       normalize: normalizeKeyword
     };
@@ -127,7 +128,7 @@ function buildEntityRequest(entity, params, accountId) {
   validateRequired(params, ['ad_group_id']);
   return {
     body: {
-      AdGroupId: Number(params.ad_group_id),
+      AdGroupId: apiId(params.ad_group_id, 'ad_group_id'),
       AdTypes: [
         'AppInstall',
         'DynamicSearch',

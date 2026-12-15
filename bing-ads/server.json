@@ -3,7 +3,7 @@
   "name": "io.github.ctrlswing/bing-ads-mcp",
   "title": "Microsoft Advertising (Bing Ads) MCP (ctrlswing)",
   "description": "Microsoft Advertising (Bing Ads) MCP for campaigns, Shopping mutations, reports, and feeds.",
-  "version": "1.3.4",
+  "version": "1.4.0",
   "repository": {
     "source": "github",
     "url": "https://github.com/ctrlswing/mcps",
@@ -13,7 +13,7 @@
     {
       "registryType": "npm",
       "identifier": "@ctrlswing/bing-ads-mcp",
-      "version": "1.3.4",
+      "version": "1.4.0",
       "transport": {
         "type": "stdio"
       },
@@ -34,10 +34,25 @@
         },
         {
           "name": "BING_ADS_REFRESH_TOKEN",
-          "description": "OAuth 2.0 Refresh Token with msads.manage and offline_access scopes.",
-          "isRequired": true,
+          "description": "OAuth refresh token with msads.manage and offline_access. Required unless a populated token store is configured.",
+          "isRequired": false,
           "isSecret": true,
           "format": "string"
+        },
+        {
+          "name": "BING_ADS_TOKEN_STORE",
+          "description": "Optional absolute path to a private local JSON file for refresh-token rotation. Existing store takes precedence over the environment token.",
+          "isRequired": false,
+          "isSecret": false,
+          "format": "string"
+        },
+        {
+          "name": "BING_ADS_READ_ONLY",
+          "description": "Set to true to hide and disable mutate.",
+          "isRequired": false,
+          "isSecret": false,
+          "format": "string",
+          "default": "false"
         },
         {
           "name": "BING_ADS_CLIENT_SECRET",

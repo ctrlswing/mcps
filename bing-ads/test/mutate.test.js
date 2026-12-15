@@ -15,6 +15,7 @@ import {
 const ORIGINAL_ENV = { ...process.env };
 
 beforeEach(() => {
+  delete process.env.BING_ADS_READ_ONLY;
   process.env.BING_ADS_ACCOUNT_ID = '123123123';
   process.env.BING_ADS_CUSTOMER_ID = '456456456';
 });
@@ -101,19 +102,48 @@ describe('mutate — dry run', () => {
     );
   });
 
-  test('treats dry_run=0 and dry_run="" as false (live execution)', async () => {
-    const result = await mutate(
-      {
-        operations: [{ entity: 'campaigns', update: { Id: 333, Status: 'Paused' } }],
-        dry_run: 0
-      },
-      {
-        request: async () => MOCK_UPDATE_RESPONSE
-      }
-    );
+  test('only an explicit boolean false can dispatch writes, even outside MCP schema validation', async () => {
+    const operations = [{ entity: 'campaigns', update: { Id: 333, Status: 'Paused' } }];
+    let calls = 0;
+    const deps = { request: async () => { calls++; return MOCK_UPDATE_RESPONSE; } };
+    for (const value of [null, 0, 1, '', 'false', 'true', [], {}]) {
+      await assert.rejects(mutate({ operations, dry_run: value }, deps), /boolean/);
+      await assert.rejects(mutate({ operations, dry_run: false, partial_failure: value }, deps), /boolean/);
+    }
+    await assert.rejects(mutate({ operations, dry_run: false, accountId: '654' }, deps), /parameters/);
+    for (const value of ['true', 'TRUE', '1', ' yes ', 'on', 'unknown', '']) {
+      process.env.BING_ADS_READ_ONLY = value;
+      await assert.rejects(mutate({ operations, dry_run: false }, deps), /read-only/);
+    }
+    assert.equal(calls, 0);
+  });
 
-    const payload = parseResult(result);
-    assert.equal(payload.metadata.dryRun, false);
+  test('malformed account or entity IDs never fall back to a default or send a partial batch', async () => {
+    const update = { entity: 'campaigns', update: { Id: 11, Status: 'Paused' } };
+    let calls = 0;
+    const deps = { request: async () => { calls++; return MOCK_UPDATE_RESPONSE; } };
+    for (const id of ['', null, 0, '0', 'abc', 1.2, '1e3', true, {}, '9223372036854775808', Number.MAX_SAFE_INTEGER + 1]) {
+      for (const field of ['account_id', 'customer_id']) {
+        await assert.rejects(mutate({ operations: [update], dry_run: false, [field]: id }, deps), /Invalid/);
+      }
+      const operations = [update, { entity: 'keywords', remove: { ad_group_id: '222', Id: id } }];
+      await assert.rejects(mutate({ operations, dry_run: false }, deps), /Id/);
+    }
+    assert.equal(calls, 0);
+  });
+
+  test('string shopping priorities and numeric values have the same preview', async () => {
+    for (const [raw, expected] of [['Low', 0], ['medium', 1], ['HIGH', 2], ['0', 0], [1, 1]]) {
+      const settings = [{ Type: 'Shopping', StoreId: '345', Priority: raw }];
+      const operations = [{ entity: 'campaigns', create: { Name: 'Test', CampaignType: 'Shopping', Settings: settings } }];
+      const payload = parseResult(await mutate({ operations }));
+      assert.equal(payload.data[0].body.Campaigns[0].Settings[0].Priority, expected);
+      assert.equal(settings[0].Priority, raw);
+    }
+    for (const Priority of [null, '', 'high-ish', -1, 3, true, 0.5]) {
+      const create = { CampaignType: 'Shopping', Settings: [{ Type: 'Shopping', StoreId: 345, Priority }] };
+      await assert.rejects(mutate({ operations: [{ entity: 'campaigns', create }] }), /Priority/);
+    }
   });
 });
 
@@ -181,7 +211,7 @@ describe('mutate — live execution', () => {
       {
         request: async (url, body, context) => {
           capturedRequest = { url, body, context };
-          return MOCK_CAMPAIGNS_ADD_RESPONSE;
+          return { CampaignIds: [777], PartialErrors: [] };
         }
       }
     );
@@ -437,7 +467,7 @@ describe('mutate — live execution', () => {
       {
         operations: [
           { entity: 'negative_keywords', create: { entity_id: '333', entity_type: 'Campaign', Text: 'free', MatchType: 'Phrase' } },
-          { entity: 'negative_keywords', create: { entity_id: '333', entity_type: 'Campaign', Text: 'bad', MatchType: 'Invalid' } }
+          { entity: 'negative_keywords', create: { entity_id: '333', entity_type: 'Campaign', Text: 'bad', MatchType: 'Phrase' } }
         ],
         dry_run: false
       },

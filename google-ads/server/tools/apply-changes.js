@@ -7,7 +7,7 @@
 
 import { getCustomerClient, resolveCustomerRouting } from '../auth.js';
 import { formatSuccess, formatError } from '../utils/response-format.js';
-import { getCustomerId } from '../utils/validation.js';
+import { getMutationContext, readOnlyEnabled } from '../utils/validation.js';
 import {
   normalizeOperations,
   extractResultResourceName,
@@ -32,8 +32,8 @@ import { mutateResourcesWithFieldMasks } from '../utils/field-mask.js';
  */
 export async function applyChanges(params = {}, _deps = {}) {
   try {
-    const customerId = getCustomerId(params);
-    const partialFailure = Boolean(params.partial_failure); // default: false (all-or-nothing)
+    if (readOnlyEnabled()) throw new Error('apply_changes is disabled in read-only mode (GOOGLE_ADS_READ_ONLY)');
+    const { customerId, partialFailure } = getMutationContext(params, { apply: true });
     const maxOps = _deps.maxOperations ?? MAX_OPERATIONS_PER_PROPOSAL;
 
     if (typeof params.token !== 'string' || !params.token.trim()) {
@@ -42,7 +42,7 @@ export async function applyChanges(params = {}, _deps = {}) {
 
     const { operations: normalizedOps } = normalizeOperations(
       params.operations,
-      { maxOperations: maxOps }
+      { maxOperations: maxOps, customerId }
     );
 
     // Resolve login_customer_id before checking the token so the exact routing
@@ -103,25 +103,26 @@ export async function applyChanges(params = {}, _deps = {}) {
     // Count successes strictly from actual populated operation results
     const successCount = results.filter(r => r.applied).length;
     const failureCount = Math.max(0, normalizedOps.length - successCount);
-
+    const metadata = {
+      customer_id: customerId,
+      login_customer_id: resolution.loginCustomerId,
+      login_customer_source: resolution.source,
+      partial_failure: partialFailure,
+      operations_count: normalizedOps.length,
+      success_count: successCount,
+      failure_count: failureCount,
+      ...(partialFailureErrors.length > 0 ? { errors: partialFailureErrors } : {}),
+    };
+    if (successCount === 0) {
+      return formatError({
+        message: 'Google confirmed no operations. The proposal token is consumed. Check live state before proposing again.',
+        errors: partialFailureErrors,
+      }, { data: results, metadata });
+    }
     const summary = failureCount > 0
-      ? `Applied ${successCount} of ${normalizedOps.length} operation(s); ${failureCount} failed`
+      ? `Applied ${successCount} of ${normalizedOps.length} operation(s). ${failureCount} unconfirmed. Check live state before retrying.`
       : `Applied ${successCount} operation${successCount !== 1 ? 's' : ''} successfully`;
-
-    return formatSuccess({
-      summary,
-      data: results,
-      metadata: {
-        customer_id: customerId,
-        login_customer_id: resolution.loginCustomerId,
-        login_customer_source: resolution.source,
-        partial_failure: partialFailure,
-        operations_count: normalizedOps.length,
-        success_count: successCount,
-        failure_count: failureCount,
-        ...(partialFailureErrors.length > 0 ? { errors: partialFailureErrors } : {}),
-      },
-    });
+    return formatSuccess({ summary, data: results, metadata });
   } catch (error) {
     return formatError(error);
   }

@@ -1,8 +1,8 @@
 {
   "name": "@ctrlswing/google-ads-mcp",
-  "version": "1.2.1",
+  "version": "2.0.0",
   "mcpName": "io.github.ctrlswing/google-ads-mcp",
-  "description": "Google Ads MCP Server - Query and mutate Google Ads data using GAQL",
+  "description": "Google Ads MCP server with GAQL queries, schema discovery, MCC routing and two-step validated writes",
   "main": "server/index.js",
   "bin": {
     "google-ads-mcp": "server/index.js"
@@ -32,7 +32,7 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/ctrlswing/mcps.git",
+    "url": "git+https://github.com/ctrlswing/mcps.git",
     "directory": "google-ads"
   },
   "bugs": {
@@ -40,7 +40,7 @@
   },
   "homepage": "https://github.com/ctrlswing/mcps/tree/main/google-ads#readme",
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.29.0",
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "google-ads-api": "^26.1.0"
   },
   "engines": {

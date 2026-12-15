@@ -13,6 +13,7 @@ import {
 
 // Import auth for validation
 import { validateEnvironment } from './auth.js';
+import { readOnlyEnabled } from './utils/validation.js';
 
 // Import tools
 import { getTools, SERVER_INSTRUCTIONS } from './tools/definitions.js';
@@ -75,7 +76,7 @@ export function installStdioLoggingGuard(targetConsole = console) {
  * @returns {Promise<Object>}
  */
 export async function handleToolCall(name, params = {}, options = {}) {
-  const { readOnly = false, handlers = {} } = options;
+  const { readOnly = readOnlyEnabled(), handlers = {} } = options;
   const dispatch = {
     list_accounts: handlers.list_accounts || listAccounts,
     query: handlers.query || runGaqlQuery,
@@ -118,7 +119,7 @@ export async function handleToolCall(name, params = {}, options = {}) {
  * @param {{ readOnly?: boolean, handlers?: Object }} [options]
  * @returns {Server}
  */
-export function createServer({ readOnly = process.env.GOOGLE_ADS_READ_ONLY === 'true', handlers = {} } = {}) {
+export function createServer({ readOnly = readOnlyEnabled(), handlers = {} } = {}) {
   const server = new Server(
     {
       name: SERVER_NAME,
@@ -194,7 +195,7 @@ async function main() {
     process.exit(1);
   }
 
-  const readOnly = process.env.GOOGLE_ADS_READ_ONLY === 'true';
+  const readOnly = readOnlyEnabled();
   if (readOnly) {
     console.error('Read-only mode enabled — apply_changes tool disabled (propose_changes remains available)');
   }

@@ -43,6 +43,7 @@ function tokenThenApi(apiHandler) {
 }
 
 beforeEach(() => {
+  delete process.env.BING_ADS_TOKEN_STORE;
   process.env.BING_ADS_CLIENT_ID = 'client-id';
   process.env.BING_ADS_CLIENT_SECRET = 'client-secret';
   process.env.BING_ADS_REFRESH_TOKEN = 'refresh-token-1';

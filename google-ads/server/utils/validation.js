@@ -36,3 +36,21 @@ export function getCustomerId(params = {}) {
   }
   return normalizeCustomerId(rawCustomerId, hasParam ? 'customer_id' : 'GOOGLE_ADS_DEFAULT_CUSTOMER_ID');
 }
+
+// An unrecognized explicit setting must never silently enable writes.
+export function readOnlyEnabled(value = process.env.GOOGLE_ADS_READ_ONLY) {
+  return value !== undefined && !['false', '0', 'no', 'off'].includes(value.trim().toLowerCase());
+}
+
+export function getMutationContext(params, { apply = false } = {}) {
+  const allowed = ['customer_id', 'login_customer_id', 'operations', 'partial_failure'];
+  if (apply) allowed.push('token');
+  if (!params || typeof params !== 'object' || Object.keys(params).some(key => !allowed.includes(key))) {
+    throw new Error(`Invalid parameters. Expected only ${allowed.join(', ')}.`);
+  }
+  if (params.customer_id !== undefined) normalizeCustomerId(params.customer_id);
+  if (params.login_customer_id !== undefined) normalizeCustomerId(params.login_customer_id, 'login_customer_id');
+  const { partial_failure: partialFailure = false } = params;
+  if (typeof partialFailure !== 'boolean') throw new Error('partial_failure must be a JSON boolean');
+  return { customerId: getCustomerId(params), partialFailure };
+}

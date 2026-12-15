@@ -1,6 +1,7 @@
 import { BING_BASE_URLS, bingRequest } from '../http.js';
 import { formatError, formatSuccess } from '../utils/response-format.js';
 import {
+  apiId,
   getAccountId,
   getCustomerId,
   validateArray,
@@ -39,10 +40,10 @@ export async function getEditorialReasons(params = {}, dependencies = {}) {
     const customerId = getCustomerId(params);
 
     const associations = params.entity_ids.map((entry) => {
-      if (typeof entry === 'object' && entry.entity_id && entry.ad_group_id) {
+      if (entry && typeof entry === 'object' && entry.entity_id && entry.ad_group_id) {
         return {
-          EntityId: Number(entry.entity_id),
-          ParentId: Number(entry.ad_group_id)
+          EntityId: apiId(entry.entity_id, 'entity_id'),
+          ParentId: apiId(entry.ad_group_id, 'ad_group_id')
         };
       }
       throw new Error(
@@ -51,7 +52,7 @@ export async function getEditorialReasons(params = {}, dependencies = {}) {
     });
 
     const body = {
-      AccountId: Number(accountId),
+      AccountId: apiId(accountId, 'account_id'),
       EntityIdToParentIdAssociations: associations,
       EntityType: params.entity_type
     };

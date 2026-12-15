@@ -44,6 +44,7 @@ import { createMockRoutingDeps } from './fixtures.js';
 const originalEnv = { ...process.env };
 
 beforeEach(() => {
+  delete process.env.GOOGLE_ADS_READ_ONLY;
   clearUsedTokens();
   clearImpactLookupCache();
   delete process.env.GOOGLE_ADS_MCP_TOKEN_KEY;
@@ -1058,9 +1059,60 @@ describe('Codex review regression tests (write-safety, retries, diffs, reversibi
     assert.equal(applyText.includes('SYNTHETIC_SECRET_TOKEN'), false);
     assert.equal(applyText.includes('SYNTHETIC_TRIGGER_TOKEN'), false);
     const applyBody = JSON.parse(applyText);
+    assert.equal(applyRes.isError, true);
+    assert.equal(applyBody.success, false);
+    assert.equal(applyBody.metadata.success_count, 0);
+    assert.equal(applyBody.metadata.failure_count, 1);
     assert.match(applyBody.metadata.errors[0].message, /Bearer \[REDACTED\]/);
     assert.match(applyBody.metadata.errors[0].trigger, /Bearer \[REDACTED\]/);
     assert.equal(applyBody.metadata.errors[0].operation_index, 0);
+  });
+
+  test('ambiguous operations, bad routes and non-boolean partial failure never reach validation', async () => {
+    let requests = 0;
+    const deps = createMockRoutingDeps({
+      query: async () => [],
+      mutateResources: async () => { requests++; return {}; },
+    });
+    const customer_id = '1234567890';
+    const update = { resource_name: 'customers/1234567890/campaigns/1', status: 'PAUSED' };
+    const params = { customer_id, operations: [{ update }] };
+    for (const invalid of [
+      { partial_failure: 'false' }, { partial_failure: null }, { dry_run: false },
+      { customer_id: '' }, { login_customer_id: '' },
+      { operations: [{ update, remove: update.resource_name }] },
+      { operations: [{ update, _entity: 'ad_group' }] },
+      { operations: [{ update, entity: 'ad_group', operation: 'remove', resource: update.resource_name }] },
+      { operations: [{ remove: 'customers/9999999999/campaigns/1' }] },
+      { operations: [{ entity: 'campaign', operation: 'update', resource: { status: 'PAUSED' } }] },
+    ]) {
+      const response = await proposeChanges({ ...params, ...invalid }, deps);
+      assert.equal(response.isError, true);
+      assert.equal(response.structuredContent, undefined);
+    }
+    assert.equal(requests, 0);
+  });
+
+  test('empty or undecoded validation failures never issue a token', async () => {
+    const operations = [{ remove: 'customers/1234567890/labels/1' }];
+    for (const response of [undefined, null, { partial_failure_error: { code: 3, details: [] } },
+      { partial_failure_error: { message: 'Bad update', errors: [] } }, { partial_failure_error: {} }]) {
+      const result = await proposeChanges({ customer_id: '1234567890', operations },
+        createMockRoutingDeps({ query: async () => [], mutateResources: async () => response }));
+      assert.equal(result.isError, true);
+      assert.equal(result.structuredContent, undefined);
+    }
+  });
+
+  test('read-only settings are case insensitive and disable direct apply calls too', async () => {
+    let calls = 0;
+    for (const value of ['true', 'TRUE', '1', ' yes ', 'on', '', 'invalid']) {
+      process.env.GOOGLE_ADS_READ_ONLY = value;
+      const reply = await handleToolCall('apply_changes', {}, { handlers: { apply_changes: () => calls++ } });
+      assert.equal(reply.isError, true);
+      assert.match((await applyChanges({})).content[0].text, /read-only mode/);
+    }
+    assert.equal(calls, 0);
   });
 });
 
