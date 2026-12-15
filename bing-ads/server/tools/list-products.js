@@ -1,6 +1,6 @@
 import { BING_BASE_URLS, contentRequest } from '../http.js';
 import { formatError, formatSuccess } from '../utils/response-format.js';
-import { validateRequired } from '../utils/validation.js';
+import { validateId, validateRequired } from '../utils/validation.js';
 
 const DEFAULT_MAX_RESULTS = 250;
 const MIN_MAX_RESULTS = 1;
@@ -63,7 +63,7 @@ export async function listProducts(params = {}, dependencies = {}) {
   try {
     validateRequired(params, ['store_id']);
 
-    const storeId = String(params.store_id);
+    const storeId = validateId(params.store_id, 'store_id');
     const maxResults = resolveMaxResults(params.max_results);
     const requestUrl = buildProductsUrl(storeId, maxResults, params.start_token);
     const response = await request(

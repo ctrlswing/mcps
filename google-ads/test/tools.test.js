@@ -75,93 +75,17 @@ describe('GAQL Templates', () => {
 });
 
 // ============================================
-// Prompts Tests
-// ============================================
-
-describe('Prompts', () => {
-  test('getPromptsList returns all prompts', async () => {
-    const { getPromptsList } = await import('../server/prompts/templates.js');
-
-    const prompts = getPromptsList();
-    assert.ok(Array.isArray(prompts));
-    assert.ok(prompts.length >= 5);
-
-    // Check all prompts have required fields
-    prompts.forEach(prompt => {
-      assert.ok(prompt.name, 'Prompt missing name');
-      assert.ok(prompt.description, 'Prompt missing description');
-    });
-  });
-
-  test('renderPrompt substitutes variables', async () => {
-    const { renderPrompt } = await import('../server/prompts/templates.js');
-
-    const result = renderPrompt('quick_health_check', {
-      customer_id: '1234567890'
-    });
-
-    assert.ok(result.messages);
-    assert.strictEqual(result.messages.length, 1);
-    assert.ok(result.messages[0].content.text.includes('1234567890'));
-  });
-
-  test('renderPrompt throws on missing required args', async () => {
-    const { renderPrompt } = await import('../server/prompts/templates.js');
-
-    assert.throws(
-      () => renderPrompt('quick_health_check', {}),
-      /Missing required arguments/
-    );
-  });
-
-  test('renderPrompt throws on unknown prompt', async () => {
-    const { renderPrompt } = await import('../server/prompts/templates.js');
-
-    assert.throws(
-      () => renderPrompt('nonexistent_prompt', {}),
-      /Unknown prompt/
-    );
-  });
-
-  test('renderPrompt applies default values', async () => {
-    const { renderPrompt } = await import('../server/prompts/templates.js');
-
-    // negative_keyword_mining has defaults for cost_threshold and date_range
-    const result = renderPrompt('negative_keyword_mining', {
-      customer_id: '1234567890'
-    });
-
-    assert.ok(result.messages);
-    // Should work without providing optional args with defaults
-  });
-});
-
-// ============================================
 // Resources Tests
 // ============================================
 
 describe('Resources', () => {
-  test('getResourcesList returns all resources', async () => {
+  test('getResourcesList returns metrics glossary only', async () => {
     const { getResourcesList } = await import('../server/resources/index.js');
 
     const resources = getResourcesList();
     assert.ok(Array.isArray(resources));
-    assert.ok(resources.length >= 2);
-
-    // Check GAQL reference exists
-    const gaql = resources.find(r => r.uri === 'gaql://reference');
-    assert.ok(gaql);
-    assert.ok(gaql.name);
-    assert.ok(gaql.description);
-  });
-
-  test('readResource returns GAQL reference content', async () => {
-    const { readResource } = await import('../server/resources/index.js');
-
-    const result = readResource('gaql://reference');
-    assert.ok(result.contents);
-    assert.strictEqual(result.contents.length, 1);
-    assert.ok(result.contents[0].text.length > 0);
+    assert.strictEqual(resources.length, 1);
+    assert.strictEqual(resources[0].uri, 'metrics://definitions');
   });
 
   test('readResource returns metrics glossary content', async () => {

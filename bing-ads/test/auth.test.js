@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 const ORIGINAL_ENV = { ...process.env };
 
@@ -21,6 +24,7 @@ function jsonResponse(data, init = {}) {
 }
 
 beforeEach(() => {
+  delete process.env.BING_ADS_TOKEN_STORE;
   process.env.BING_ADS_CLIENT_ID = 'client-id';
   process.env.BING_ADS_CLIENT_SECRET = 'client-secret';
   process.env.BING_ADS_REFRESH_TOKEN = 'refresh-token-1';
@@ -85,6 +89,31 @@ describe('validateEnvironment', () => {
 // ── getAccessToken ───────────────────────────────────────────
 
 describe('getAccessToken', () => {
+  test('persists token rotations and uses the latest store across restarts', async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'ads-auth-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const store = process.env.BING_ADS_TOKEN_STORE = join(dir, 'test.json');
+    writeFileSync(store, JSON.stringify({ refresh_token: 'first', keep: 42 }));
+    const seen = [];
+    global.fetch = async (_url, opts) => {
+      seen.push(opts.body.get('refresh_token'));
+      assert.equal(opts.redirect, 'error');
+      return jsonResponse({ access_token: 'access', refresh_token: 'second' });
+    };
+    const first = await importFresh('../server/auth.js');
+    await first.getAccessToken();
+    assert.equal(JSON.parse(readFileSync(store, 'utf8')).keep, 42);
+    if (process.platform !== 'win32') assert.equal(statSync(store).mode & 0o777, 0o600);
+    delete process.env.BING_ADS_REFRESH_TOKEN;
+    const second = await importFresh('../server/auth.js');
+    assert.equal(second.validateEnvironment().valid, true);
+    await second.getAccessToken();
+    assert.deepEqual(seen, ['first', 'second']);
+    writeFileSync(store, '{bad JSON secret-fixture');
+    await assert.rejects(second.refreshAccessToken(), error => /TOKEN_STORE/.test(error.message)
+      && !error.message.includes('secret-fixture'));
+    assert.equal(seen.length, 2);
+  });
   test('refreshes and then serves cached token', async () => {
     let fetchCallCount = 0;
     global.fetch = async () => {

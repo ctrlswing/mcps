@@ -2,16 +2,18 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
-Open-source MCP servers for **Google Ads** and **Microsoft Advertising (Bing Ads)** with dry-run-by-default mutations — built from real e-commerce Search & Shopping workflows by Jackson Dean at [ctrlswing](https://ctrlswing.com).
+Open-source MCP servers for **Google Ads** and **Microsoft Advertising (Bing Ads)** by Jackson Dean at [ctrlswing](https://ctrlswing.com).
 
 ## Active Servers
 
-Both official first-party MCPs (Google Ads and Microsoft Advertising) restrict or block campaign, bid, budget, and keyword mutations — and Microsoft's official server omits Merchant Center product feeds. These two servers fill that gap:
+Use Node.js 22.12 or later to run both servers. Google validates changes before issuing a single-use token. Microsoft previews requests locally by default.
 
 | Server | Description | Install |
 |--------|-------------|---------|
-| [google-ads](./google-ads/) | Google Ads GAQL queries, multi-MCC routing, and dry-run safe mutations | `npx -y @ctrlswing/google-ads-mcp@latest` |
+| [google-ads](./google-ads/) | GAQL, field discovery, multi-MCC routing, and two-step writes | `npx -y @ctrlswing/google-ads-mcp@latest` |
 | [bing-ads](./bing-ads/) | Microsoft Advertising campaigns, Shopping mutations, reporting, and Merchant Center feeds | `npx -y @ctrlswing/bing-ads-mcp@latest` |
+
+Set `GOOGLE_ADS_READ_ONLY=true` or `BING_ADS_READ_ONLY=true` to disable that server's write tool. Each platform still enforces its own permissions.
 
 ## Archived / Parked Connectors
 

@@ -1,6 +1,16 @@
 let SdkMcpError = null;
 let SdkErrorCode = null;
 
+export function redactSecrets(text) {
+  let message = String(text || 'Unknown error');
+  for (const key of ['BING_ADS_REFRESH_TOKEN', 'BING_ADS_CLIENT_SECRET', 'BING_ADS_DEVELOPER_TOKEN', 'BWS_ACCESS_TOKEN']) {
+    if (process.env[key]) message = message.replaceAll(process.env[key], '[REDACTED]');
+  }
+  return message
+    .replace(/\bBearer\s+[^\s,"']+/gi, 'Bearer [REDACTED]')
+    .replace(/((?:refresh_token|access_token|client_secret|DeveloperToken|AuthenticationToken)["']?\s*[:=]\s*["']?)[^\s,"'&}]+/gi, '$1[REDACTED]');
+}
+
 try {
   const sdkTypes = await import('@modelcontextprotocol/sdk/types.js');
   SdkMcpError = sdkTypes.McpError;
@@ -38,7 +48,7 @@ function createMcpStyleError(code, message) {
 }
 
 export function formatError(error) {
-  const message = error?.message || String(error) || 'Unknown error';
+  const message = redactSecrets(error?.message || String(error));
 
   if (
     message.includes('required')

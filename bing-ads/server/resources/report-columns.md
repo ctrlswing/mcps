@@ -1,6 +1,6 @@
 # Bing Ads Report Columns
 
-Default columns used by the `report` tool.
+The `report` tool adds `TimePeriod` to these columns for time-series reports. Check `metadata.truncated` before computing totals.
 
 ## campaign
 

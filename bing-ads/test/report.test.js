@@ -48,6 +48,30 @@ describe('report', () => {
     );
     assert.equal(payload.data.length, 1);
     assert.equal(payload.data[0].CampaignName, 'Search - Brand');
+    assert.equal(calls[0].body.ReportRequest.Columns[0], 'TimePeriod');
+    assert.equal(payload.metadata.truncated, true);
+    assert.equal(payload.metadata.limit, 1);
+    assert.equal(payload.metadata.aggregation, 'Daily');
+  });
+
+  test('preserves time aggregation with custom columns and rejects invalid limits before submission', async () => {
+    const { report } = await import('../server/tools/report.js');
+    const requests = [];
+    const request = async (url, body) => {
+      if (url.endsWith('/Submit')) {
+        requests.push(body.ReportRequest);
+        return { ReportRequestId: 'mock' };
+      }
+      return { ReportRequestStatus: { Status: 'Success' } };
+    };
+    const columns = ['Clicks'];
+    for (const aggregation of ['Summary', 'Daily', 'Hourly', 'Weekly', 'Monthly']) {
+      await report({ report_type: 'campaign', columns, aggregation }, { request });
+      assert.deepEqual(requests.at(-1).Columns, aggregation === 'Summary' ? ['Clicks'] : ['TimePeriod', 'Clicks']);
+    }
+    assert.deepEqual(columns, ['Clicks']);
+    await assert.rejects(report({ report_type: 'campaign', limit: 0 }, { request }), /limit/);
+    assert.equal(requests.length, 5);
   });
 
   test('rejects invalid report_type', async () => {

@@ -16,7 +16,9 @@ import { listAccounts } from './tools/list-accounts.js';
 import { listProducts } from './tools/list-products.js';
 import { listStores } from './tools/list-stores.js';
 import { getEditorialReasons } from './tools/editorial.js';
-import { mutate } from './tools/mutate.js';
+import { mutate, MUTATE_TOOL } from './tools/mutate.js';
+import { readOnlyEnabled } from './utils/validation.js';
+import { redactSecrets } from './utils/response-format.js';
 import { query } from './tools/query-campaigns.js';
 import { report } from './tools/report.js';
 import { getPromptsList, renderPrompt } from './prompts/templates.js';
@@ -163,39 +165,7 @@ const TOOLS = [
       required: ['report_type']
     }
   },
-  {
-    name: 'mutate',
-    description: 'Execute write operations on Microsoft Advertising entities. Supports campaigns, ad_groups, keywords, ads, and negative_keywords. Default dry_run=true validates without making changes.\n\nOperation format examples:\n- Campaign update: { entity: "campaigns", update: { Id: "123", DailyBudget: 50 } }\n- Keyword create: { entity: "keywords", create: { ad_group_id: "456", Text: "shoes", MatchType: "Exact", Bid: { Amount: 1.5 } } }\n- Negative keyword create: { entity: "negative_keywords", create: { entity_id: "789", entity_type: "Campaign", Text: "free", MatchType: "Phrase" } }\n- Remove: { entity: "keywords", remove: { Id: "321", ad_group_id: "456" } }',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        account_id: {
-          type: 'string',
-          description: 'Account ID (uses BING_ADS_ACCOUNT_ID when omitted)'
-        },
-        customer_id: {
-          type: 'string',
-          description: 'Customer ID (uses BING_ADS_CUSTOMER_ID when omitted)'
-        },
-        operations: {
-          type: 'array',
-          description: 'Array of operations. Each needs "entity" (campaigns|ad_groups|keywords|ads|negative_keywords) and one of "create", "update", or "remove". Keywords and ads require ad_group_id inside the action object. Ad groups require campaign_id. Negative keywords require entity_id and entity_type (Campaign or AdGroup).',
-          items: { type: 'object' }
-        },
-        partial_failure: {
-          type: 'boolean',
-          description: 'Continue after individual failures (default: true)',
-          default: true
-        },
-        dry_run: {
-          type: 'boolean',
-          description: 'Validate only, no API calls (default: true)',
-          default: true
-        }
-      },
-      required: ['operations']
-    }
-  },
+  ...(readOnlyEnabled() ? [] : [MUTATE_TOOL]),
   {
     name: 'get_editorial_reasons',
     description: 'Get editorial rejection reasons for disapproved ads or keywords. Returns specific policy violations, affected countries, and the offending terms for each entity. Use after finding entities with editorial_status "Disapproved" via the query tool.',
@@ -239,6 +209,10 @@ const TOOLS = [
   }
 ];
 
+for (const tool of TOOLS) {
+  tool.annotations ??= { readOnlyHint: true, destructiveHint: false };
+}
+
 const envStatus = validateEnvironment();
 if (!envStatus.valid) {
   console.error(`Missing required environment variables: ${envStatus.missing.join(', ')}`);
@@ -262,37 +236,17 @@ const server = new Server(
 server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: TOOLS }));
 
 server.setRequestHandler(CallToolRequestSchema, async (request) => {
-  const { name, arguments: params } = request.params;
-
-  if (name === 'list_accounts') {
-    return listAccounts(params);
+  const { name, arguments: params = {} } = request.params;
+  const handlers = {
+    list_accounts: listAccounts, query, list_products: listProducts, list_stores: listStores,
+    report, mutate, get_editorial_reasons: getEditorialReasons
+  };
+  try {
+    if (!TOOLS.some(tool => tool.name === name)) throw new Error('Unknown or disabled tool');
+    return await handlers[name](params);
+  } catch (error) {
+    return { isError: true, content: [{ type: 'text', text: redactSecrets(error.message) }] };
   }
-
-  if (name === 'query') {
-    return query(params);
-  }
-
-  if (name === 'list_products') {
-    return listProducts(params);
-  }
-
-  if (name === 'list_stores') {
-    return listStores(params);
-  }
-
-  if (name === 'report') {
-    return report(params);
-  }
-
-  if (name === 'mutate') {
-    return mutate(params);
-  }
-
-  if (name === 'get_editorial_reasons') {
-    return getEditorialReasons(params);
-  }
-
-  throw new Error(`Unknown tool: ${name}`);
 });
 
 server.setRequestHandler(ListPromptsRequestSchema, async () => ({ prompts: getPromptsList() }));
@@ -309,6 +263,6 @@ async function main() {
 }
 
 main().catch((error) => {
-  console.error('Fatal error:', error);
+  console.error('Fatal error:', redactSecrets(error.message));
   process.exit(1);
 });

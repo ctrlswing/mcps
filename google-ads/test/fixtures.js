@@ -439,3 +439,24 @@ export function createMockGoogleAdsClient(mockCustomer) {
     Customer: () => mockCustomer
   };
 }
+
+/**
+ * Create explicit mock routing dependencies for tool unit tests (no production shortcuts).
+ * @param {Object|((customerId: string, loginCustomerId: string|null) => Object)} customerOrFactory
+ * @param {{ loginCustomerId?: string|null, source?: string }} [options]
+ * @returns {{ resolveRouting: Function, createCustomerClient: Function }}
+ */
+export function createMockRoutingDeps(customerOrFactory, { loginCustomerId = null, source = 'direct' } = {}) {
+  return {
+    resolveRouting: async ({ explicitLoginCustomerId } = {}) => ({
+      loginCustomerId: explicitLoginCustomerId || loginCustomerId,
+      source: explicitLoginCustomerId ? 'explicit' : source,
+      fromCache: false,
+    }),
+    createCustomerClient: (cid, lid) => (
+      typeof customerOrFactory === 'function'
+        ? customerOrFactory(cid, lid)
+        : customerOrFactory
+    ),
+  };
+}

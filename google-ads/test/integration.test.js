@@ -551,13 +551,16 @@ describe('Metrics Calculations', () => {
 // ============================================
 
 describe('Error Handling', () => {
-  test('handles query validation errors', async () => {
-    const { blockMutations } = await import('../server/utils/validation.js');
+  test('handles non-SELECT query validation errors as tool error result', async () => {
+    const { runGaqlQuery } = await import('../server/tools/gaql-query.js');
 
-    assert.throws(
-      () => blockMutations('DELETE FROM campaign'),
-      /Mutation operations not allowed/
-    );
+    const res = await runGaqlQuery({
+      customer_id: '1234567890',
+      query: 'DELETE FROM campaign'
+    });
+    assert.strictEqual(res.isError, true);
+    const body = JSON.parse(res.content[0].text);
+    assert.match(body.error.message, /must start with SELECT/i);
   });
 
   test('handles missing customer ID', async () => {

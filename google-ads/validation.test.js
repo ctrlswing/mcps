@@ -1,6 +1,6 @@
 import { test, describe, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert';
-import { getCustomerId, blockMutations } from './server/utils/validation.js';
+import { getCustomerId, normalizeCustomerId } from './server/utils/validation.js';
 
 const originalCustomerId = process.env.GOOGLE_ADS_DEFAULT_CUSTOMER_ID;
 
@@ -33,47 +33,46 @@ describe('getCustomerId', () => {
       /customer_id parameter or GOOGLE_ADS_DEFAULT_CUSTOMER_ID environment variable required/
     );
   });
-});
 
-describe('blockMutations', () => {
-  test('allows SELECT queries', () => {
-    assert.doesNotThrow(() => {
-      blockMutations('SELECT campaign.id FROM campaign');
-    });
+  test('accepts customer_id with dashes and strips them', () => {
+    assert.strictEqual(getCustomerId({ customer_id: '123-456-7890' }), '1234567890');
   });
 
-  test('blocks CREATE', () => {
+  test('accepts customer_id with spaces and strips them', () => {
+    assert.strictEqual(getCustomerId({ customer_id: ' 123 456 7890 ' }), '1234567890');
+  });
+
+  test('accepts GOOGLE_ADS_DEFAULT_CUSTOMER_ID with dashes', () => {
+    process.env.GOOGLE_ADS_DEFAULT_CUSTOMER_ID = '999-888-7777';
+    assert.strictEqual(getCustomerId({}), '9998887777');
+  });
+
+  test('rejects customer_id with fewer than 10 digits', () => {
     assert.throws(
-      () => blockMutations('CREATE campaign'),
-      /Mutation operations not allowed.*create/
+      () => getCustomerId({ customer_id: '123456789' }),
+      /Invalid customer_id.*10 digits/
     );
   });
 
-  test('blocks UPDATE', () => {
+  test('rejects customer_id with more than 10 digits', () => {
     assert.throws(
-      () => blockMutations('UPDATE campaign SET status'),
-      /Mutation operations not allowed.*update/
+      () => getCustomerId({ customer_id: '12345678901' }),
+      /Invalid customer_id.*10 digits/
     );
   });
 
-  test('blocks DELETE', () => {
+  test('rejects customer_id with letters or invalid punctuation', () => {
     assert.throws(
-      () => blockMutations('DELETE FROM campaign'),
-      /Mutation operations not allowed.*delete/
+      () => normalizeCustomerId('123-456-789a'),
+      /Invalid customer_id.*10 digits/
     );
-  });
-
-  test('blocks MUTATE', () => {
     assert.throws(
-      () => blockMutations('MUTATE campaign'),
-      /Mutation operations not allowed.*mutate/
+      () => normalizeCustomerId('123_456_7890'),
+      /Invalid customer_id.*10 digits/
     );
-  });
-
-  test('case insensitive blocking', () => {
     assert.throws(
-      () => blockMutations('select * from campaign; DELETE all'),
-      /Mutation operations not allowed/
+      () => normalizeCustomerId(1234567890),
+      /Invalid customer_id.*string/
     );
   });
 });

@@ -42,22 +42,41 @@ export function validateEnum(value, allowed, paramName = 'value') {
  * Resolve account id from params or environment.
  */
 export function getAccountId(params = {}) {
-  const accountId = params.account_id || process.env.BING_ADS_ACCOUNT_ID;
-  if (!accountId) {
+  const accountId = params.account_id === undefined ? process.env.BING_ADS_ACCOUNT_ID : params.account_id;
+  if (accountId === undefined) {
     throw new Error('account_id parameter or BING_ADS_ACCOUNT_ID environment variable required');
   }
-  return String(accountId);
+  return validateId(accountId, 'account_id');
 }
 
 /**
  * Resolve customer id from params or environment.
  */
 export function getCustomerId(params = {}) {
-  const customerId = params.customer_id || process.env.BING_ADS_CUSTOMER_ID;
-  if (!customerId) {
+  const customerId = params.customer_id === undefined ? process.env.BING_ADS_CUSTOMER_ID : params.customer_id;
+  if (customerId === undefined) {
     throw new Error('customer_id parameter or BING_ADS_CUSTOMER_ID environment variable required');
   }
-  return String(customerId);
+  return validateId(customerId, 'customer_id');
+}
+
+// Never round an ID or turn a malformed ID into null via Number/JSON.stringify.
+export function validateId(value, name) {
+  if ((typeof value !== 'string' && !Number.isSafeInteger(value))
+      || !/^[1-9]\d{0,18}$/.test(String(value)) || BigInt(value) > 9223372036854775807n) {
+    throw new Error(`Invalid ${name}: expected a positive integer ID. Pass large IDs as decimal strings.`);
+  }
+  return String(value);
+}
+
+export function apiId(value, name) {
+  const id = validateId(value, name);
+  return Number.isSafeInteger(Number(id)) ? Number(id) : id;
+}
+
+export function readOnlyEnabled(value = process.env.BING_ADS_READ_ONLY) {
+  if (value === undefined) return false;
+  return !['false', '0', 'no', 'off'].includes(value.trim().toLowerCase());
 }
 
 /**

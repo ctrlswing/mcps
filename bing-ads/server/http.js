@@ -60,7 +60,7 @@ function extractErrorCode(payload) {
     return null;
   }
 
-  const firstBatchError = payload?.Errors?.[0] || payload?.OperationErrors?.[0];
+  const firstBatchError = payload?.Errors?.[0] || payload?.OperationErrors?.[0] || payload?.BatchErrors?.[0];
   if (firstBatchError?.Code) {
     return Number(firstBatchError.Code);
   }
@@ -73,7 +73,7 @@ function extractErrorMessage(payload) {
     return String(payload || 'Unknown Bing Ads API error');
   }
 
-  const firstBatchError = payload?.Errors?.[0] || payload?.OperationErrors?.[0];
+  const firstBatchError = payload?.Errors?.[0] || payload?.OperationErrors?.[0] || payload?.BatchErrors?.[0];
   if (firstBatchError?.Message) {
     return firstBatchError.Message;
   }
@@ -152,7 +152,9 @@ async function executeRequest(
 
   const requestOptions = {
     method,
-    headers
+    headers,
+    redirect: 'error',
+    signal: AbortSignal.timeout(60_000)
   };
 
   if (body !== undefined && body !== null) {
@@ -160,9 +162,11 @@ async function executeRequest(
   }
 
   const response = await fetch(url, requestOptions);
-  const payload = await parseResponse(response);
+  let payload;
+  try { payload = await parseResponse(response); }
+  catch { throw new Error(`Invalid Bing Ads API response (${response.status})`); }
 
-  if (response.ok) {
+  if (response.ok && !payload?.Errors?.length && !payload?.OperationErrors?.length && !payload?.BatchErrors?.length) {
     return payload;
   }
 

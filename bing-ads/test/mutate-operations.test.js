@@ -322,7 +322,17 @@ describe('buildApiRequest', () => {
 
     const req = buildApiRequest(group, '123');
     assert.equal(req.method, 'DELETE');
-    assert.equal(req.body.EntityNegativeKeywords[0].NegativeKeywordIds.length, 2);
+    assert.deepEqual(req.body.EntityNegativeKeywords, [
+      { EntityId: 333, EntityType: 'Campaign', NegativeKeywords: [{ Id: 777 }, { Id: 888 }] }
+    ]);
+  });
+
+  test('negative keyword delete needs a valid keyword ID in addition to the campaign ID', () => {
+    const operation = { entity: 'negative_keywords', remove: { entity_id: '333', entity_type: 'Campaign' } };
+    assert.match(validateOperations([operation], '123')[0].message, /requires Id/);
+    operation.remove.Id = '9007199254740997';
+    assert.equal(buildRequestPreview([operation], '123').requests[0].body.EntityNegativeKeywords[0]
+      .NegativeKeywords[0].Id, '9007199254740997');
   });
 
   test('builds ad group create request', () => {
@@ -343,6 +353,25 @@ describe('buildApiRequest', () => {
 });
 
 describe('normalizeResponse', () => {
+  test('does not count missing create IDs or malformed responses as successful', () => {
+    for (const response of [null, {}, 'failure', { KeywordIds: [null] }, { KeywordIds: [] }]) {
+      assert.equal(normalizeResponse(response, 'keywords', 'create', [1])[0].success, false);
+    }
+    for (const response of [null, 'bad response', {}, { OperationErrors: [{ Code: 5 }] },
+      { PartialErrors: [{ Code: 6, Index: 10 }] }]) {
+      assert.equal(normalizeResponse(response, 'ads', 'update', [0])[0].success, false);
+    }
+  });
+
+  test('negative keyword deletes respect both parent and item errors', () => {
+    const parent = { Index: 0, Code: 123, Message: 'Parent failed', BatchErrors: [] };
+    const results = normalizeResponse({ NestedPartialErrors: [parent] }, 'negative_keywords', 'remove', [2, 4]);
+    assert.deepEqual(results.map(r => r.success), [false, false]);
+    const mixed = normalizeResponse(MOCK_NEGATIVE_KW_PARTIAL_ERROR_RESPONSE, 'negative_keywords', 'remove', [2, 4]);
+    assert.deepEqual(mixed.map(r => r.success), [true, false]);
+    assert.equal(mixed[1].index, 4);
+    assert.equal(mixed[1].error.code, 4802);
+  });
   test('normalizes campaign create with partial errors', () => {
     const results = normalizeResponse(MOCK_CAMPAIGNS_ADD_RESPONSE, 'campaigns', 'create', [0, 1]);
     assert.equal(results.length, 2);

@@ -6,19 +6,13 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 
 /**
- * Resource definitions for MCP
+ * Resource definitions for MCP (facts only; use describe_resource for live GAQL schema)
  */
 export const RESOURCES = [
   {
-    uri: 'gaql://reference',
-    name: 'GAQL Reference',
-    description: 'Google Ads Query Language syntax reference with examples',
-    mimeType: 'text/markdown'
-  },
-  {
     uri: 'metrics://definitions',
     name: 'Metrics Glossary',
-    description: 'Google Ads metrics definitions and calculations',
+    description: 'Google Ads metrics definitions, units, and formulas',
     mimeType: 'text/markdown'
   }
 ];
@@ -30,7 +24,6 @@ export const RESOURCES = [
  */
 export function readResource(uri) {
   const resourceMap = {
-    'gaql://reference': 'gaql-reference.md',
     'metrics://definitions': 'metrics-glossary.md'
   };
 
