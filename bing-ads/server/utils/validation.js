@@ -1,4 +1,4 @@
-const PREDEFINED_DATE_RANGES = new Set([
+export const PREDEFINED_DATE_RANGES = [
   'Today',
   'Yesterday',
   'LastSevenDays',
@@ -13,7 +13,7 @@ const PREDEFINED_DATE_RANGES = new Set([
   'LastSixMonths',
   'ThisYear',
   'LastYear'
-]);
+];
 
 /**
  * Validate that required parameters are present.
@@ -106,9 +106,7 @@ export function validateOneOf(obj, keys, context = 'operation') {
  * Validate supported Bing reporting date range.
  */
 export function validateDateRange(dateRange = 'LastSevenDays') {
-  if (!PREDEFINED_DATE_RANGES.has(dateRange)) {
-    throw new Error(`Invalid date_range: ${dateRange}. Allowed values: ${Array.from(PREDEFINED_DATE_RANGES).join(', ')}`);
-  }
+  validateEnum(dateRange, PREDEFINED_DATE_RANGES, 'date_range');
   return dateRange;
 }
 

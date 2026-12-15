@@ -103,6 +103,8 @@ Remove `GOOGLE_ADS_READ_ONLY` or set to `false` to enable `apply_changes`.
 
 ### list_accounts
 
+When the customer and manager are known, pass `customer_id` and `login_customer_id` directly to skip discovery.
+
 Discover all accessible Google Ads accounts via `listAccessibleCustomers` and walk reachable MCC hierarchies with bounded concurrency. A failure on one accessible account does not fail the walk. Closed, canceled, and suspended accounts are omitted unless requested (with omitted counts reported in the summary and metadata).
 
 **Parameters:**
@@ -232,7 +234,7 @@ npm install              # workspaces — installs all servers
 npm test -w google-ads   # run Google Ads MCP tests
 ```
 
-5 tools (`list_accounts`, `describe_resource`, `query`, `propose_changes`, `apply_changes`). OAuth 2.0 with environment-based credentials.
+For batch reporting, import `queryRows` from `@ctrlswing/google-ads-mcp`. It accepts the same arguments as `query` and returns flat row objects without the MCP byte cap. Check `truncated` before computing totals. At the 10,000-row ceiling it flags a full page conservatively. Use `redactSecrets` before logging errors.
 
 ## Links
 

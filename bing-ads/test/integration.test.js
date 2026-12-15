@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { getTools, handlers } from '../server/index.js';
 
 import { listAccounts } from '../server/tools/list-accounts.js';
 import { listProducts } from '../server/tools/list-products.js';
@@ -31,6 +32,25 @@ afterEach(() => {
 });
 
 describe('tool integration', () => {
+  test('embedded and stdio hosts share definitions, handlers and read-only filtering', () => {
+    const tools = getTools({ readOnly: false });
+    assert.deepEqual(tools.map(tool => tool.name).sort(), Object.keys(handlers).sort());
+    assert.equal(handlers.mutate, mutate);
+    assert.equal(handlers.query, query);
+    assert.deepEqual(getTools({ readOnly: true }), tools.filter(t => t.name !== 'mutate'));
+    for (const tool of tools) {
+      assert.equal(tool.annotations.readOnlyHint, tool.name !== 'mutate');
+      assert.equal(tool.inputSchema.additionalProperties, false);
+    }
+  });
+
+  test('rejects oversized editorial requests before contacting the API', async () => {
+    const entity_ids = Array(1001).fill({ entity_id: '11', ad_group_id: '22' });
+    await assert.rejects(() => getEditorialReasons({ entity_type: 'Ad', entity_ids }, {
+      request: () => assert.fail('invalid request attempted')
+    }), /maximum 1000/);
+  });
+
   test('runs all tools with mocked dependencies', async () => {
     const listResult = await listAccounts(
       {},

@@ -205,6 +205,17 @@ export function getCustomerClient(customerId, loginCustomerId = null, credential
   });
 }
 
+function resolverOptions(creds, deps) {
+  return {
+    credentialKey: deps.credentialKey || getCredentialCacheKey(creds),
+    createCustomerClient: deps.createCustomerClient || ((cid, lid) => getCustomerClient(cid, lid, creds)),
+    listAccessibleCustomers: deps.listAccessibleCustomers || (() =>
+      initializeGoogleAdsClient(creds).listAccessibleCustomers(creds.refresh_token)),
+    concurrency: deps.concurrency,
+    cacheTtlMs: deps.cacheTtlMs,
+  };
+}
+
 /**
  * Resolve login_customer_id for a target account using the 4-step resolver.
  *
@@ -221,26 +232,13 @@ export async function resolveCustomerRouting(
   deps = {}
 ) {
   const creds = getCredentials(credentials);
-  const credentialKey = deps.credentialKey || getCredentialCacheKey(creds);
-
-  const createClientForResolver = deps.createCustomerClient ||
-    ((cid, lid) => getCustomerClient(cid, lid, creds));
-
-  const listAccessible = deps.listAccessibleCustomers || (async () => {
-    const client = initializeGoogleAdsClient(creds);
-    return client.listAccessibleCustomers(creds.refresh_token);
-  });
 
   return resolveLoginCustomerId({
     customerId,
     explicitLoginCustomerId,
     preferredLoginCustomerId: creds.preferred_login_customer_id,
-    credentialKey,
-    listAccessibleCustomers: listAccessible,
-    createCustomerClient: createClientForResolver,
+    ...resolverOptions(creds, deps),
     forceRefresh,
-    concurrency: deps.concurrency,
-    cacheTtlMs: deps.cacheTtlMs,
   });
 }
 
@@ -269,24 +267,10 @@ export async function withResolvedCustomer(
   const createClient = deps.createCustomerClient ||
     ((cid, lid) => getCustomerClient(cid, lid, creds));
 
-  const runResolve = (forceRefresh) => (
-    deps.resolveRouting
-      ? deps.resolveRouting({
-          customerId: normalizedCustomerId,
-          explicitLoginCustomerId,
-          credentials: creds,
-          forceRefresh,
-        })
-      : resolveCustomerRouting(
-          {
-            customerId: normalizedCustomerId,
-            explicitLoginCustomerId,
-            credentials: creds,
-            forceRefresh,
-          },
-          deps
-        )
-  );
+  const resolve = deps.resolveRouting ?? resolveCustomerRouting;
+  const runResolve = forceRefresh => resolve({
+    customerId: normalizedCustomerId, explicitLoginCustomerId, credentials: creds, forceRefresh,
+  }, deps);
 
   const resolution = await runResolve(false);
   const customer = createClient(normalizedCustomerId, resolution.loginCustomerId);
@@ -340,15 +324,6 @@ export async function withResolvedCustomer(
  */
 export async function discoverAccounts({ credentials, forceRefresh = false } = {}, deps = {}) {
   const creds = getCredentials(credentials);
-  const credentialKey = deps.credentialKey || getCredentialCacheKey(creds);
-
-  const createClientForResolver = deps.createCustomerClient ||
-    ((cid, lid) => getCustomerClient(cid, lid, creds));
-
-  const listAccessible = deps.listAccessibleCustomers || (async () => {
-    const client = initializeGoogleAdsClient(creds);
-    return client.listAccessibleCustomers(creds.refresh_token);
-  });
 
   let preferredRootId = null;
   if (creds.preferred_login_customer_id) {
@@ -360,13 +335,9 @@ export async function discoverAccounts({ credentials, forceRefresh = false } = {
   }
 
   return discoverAccessibleHierarchies({
-    credentialKey,
-    listAccessibleCustomers: listAccessible,
-    createCustomerClient: createClientForResolver,
+    ...resolverOptions(creds, deps),
     preferredRootId,
     forceRefresh,
-    concurrency: deps.concurrency,
-    cacheTtlMs: deps.cacheTtlMs,
   });
 }
 

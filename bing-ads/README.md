@@ -58,7 +58,7 @@ For a local token store, use a private directory that already exists. A stored v
 
 ### list_accounts
 
-List all accessible Microsoft Advertising accounts.
+List accessible Microsoft Advertising accounts. When you know the manager and account, pass `customer_id` and `account_id` directly to skip discovery.
 
 **Parameters:**
 - `customer_id` (string, optional): Uses default if set
@@ -149,7 +149,7 @@ Time-series reports include `TimePeriod` so Microsoft honors the requested aggre
 
 ### mutate
 
-Preview changes locally by default. This checks the request structure without calling Microsoft. Only the JSON boolean `dry_run: false` sends changes. Check account access and review the preview before executing.
+Preview changes locally by default. The preview shows the same request batches used for execution and makes no Microsoft API call. Only the JSON boolean `dry_run: false` sends changes. Confirm the manager, account and operations before executing.
 
 **Parameters:**
 - `operations` (array, required): Mutation operations
@@ -190,8 +190,10 @@ Each operation object has `entity` plus one action key (`create`, `update`, or `
 git clone https://github.com/ctrlswing/mcps.git
 cd mcps
 npm install    # workspaces — installs all servers
-npm test       # runs all server tests
+npm test -w bing-ads
 ```
+
+Node hosts can import `getTools` and `handlers` from `@ctrlswing/bing-ads-mcp` without starting a stdio server. Dispatch only names returned by `getTools` for your mode. For reporting, `queryEntities` returns native records in `data`, including the complete campaign bidding scheme.
 
 ## Links
 

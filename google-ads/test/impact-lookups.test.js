@@ -65,6 +65,23 @@ function createQueryMock(handlers) {
 }
 
 describe('Account currency code caching', () => {
+  test('a shared budget, a portfolio and a direct campaign count the same spend once', async () => {
+    const id = '1234567890';
+    const campaign = { resource_name: `customers/${id}/campaigns/88`, status: 'PAUSED',
+      campaign_budget: `customers/${id}/campaignBudgets/1`, bidding_strategy: `customers/${id}/biddingStrategies/2` };
+    const { customer, queries } = createQueryMock([
+      [/customer.currency_code/, [{ customer: { currency_code: 'USD' } }]],
+      [/FROM campaign WHERE/, sql => [{ campaign, ...(sql.includes('LAST_30_DAYS') ? { metrics: { cost_micros: 22000000 } } : {}) }]],
+    ]);
+    const ops = ['campaign_budget', 'bidding_strategy', 'campaign'].map(entity => ({
+      entity, operation: 'update', resource: { resource_name: campaign[entity] || campaign.resource_name },
+    }));
+    const result = await buildImpactLookups(customer, ops, { customerId: id });
+    assert.equal(queries.length, 6);
+    assert.deepEqual(result.perOperation.map(op => op.trailing_30d_spend.amount), [22, 22, 22]);
+    assert.equal(result.impactSummary.trailing_30d_spend.total_amount, 22);
+    assert.deepEqual(result.warnings, []);
+  });
   test('caches currency_code per (credentialKey, customerId) and isolates across credentials', async () => {
     let calls = 0;
     const customer = {

@@ -2,6 +2,7 @@ import { test, describe, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   runGaqlQuery,
+  queryRows,
   prepareGaqlQuery,
   flattenRow,
   getMaxQueryBytes,
@@ -193,6 +194,53 @@ describe('getMaxQueryBytes', () => {
 });
 
 describe('runGaqlQuery', () => {
+  test('batch reads retain raw values and explicit account routing without a chat byte limit', async () => {
+    const requests = [];
+    const query = 'SELECT campaign.name, campaign.status, metrics.cost_micros FROM campaign';
+    const deps = {
+      ...createMockRoutingDeps({ query: async () => [] }),
+      maxResponseBytes: 1024,
+      createCustomerClient(customer, manager) {
+        requests.push([customer, manager]);
+        return { query: async () => [
+          { campaign: { name: 'x'.repeat(2048), status: 3 }, metrics: { cost_micros: 455000 } },
+          { campaign: { name: 'excluded probe' } },
+        ] };
+      },
+    };
+    delete deps.resolveRouting;
+    const params = { query, customer_id: '1234567890', login_customer_id: '2345678901', limit: 1 };
+    const result = await queryRows(params, deps);
+    assert.equal(result.truncated, true);
+    assert.equal(result.rows.length, 1);
+    assert.equal(result.rows[0]['campaign.name'].length, 2048);
+    assert.equal(result.rows[0]['campaign.status'], 'PAUSED');
+    assert.equal(result.rows[0]['metrics.cost_micros'], 455000);
+    assert.deepEqual(requests, [['1234567890', '2345678901']]);
+    await assert.rejects(queryRows({ ...params, query: 'DELETE FROM campaign' }, deps), /SELECT/);
+    assert.equal(requests.length, 1);
+  });
+
+  test('measures serialized UTF-8 including quotes, newlines, sparse rows and changes in digit count', async () => {
+    const records = Array.from({ length: 200 }, (_, i) => ({
+      campaign: { id: String(i), name: '東京 "🥑"\n'.repeat(i % 13), ...(i % 2 ? { status: 'PAUSED' } : {}) },
+    }));
+    for (const maxResponseBytes of [1024, 1025, 2048, 9998, 9999, 10000, 10001, 65536]) {
+      const reply = await runGaqlQuery({
+        customer_id: '1234567890', query: 'SELECT campaign.id, campaign.name, campaign.status FROM campaign', limit: 200,
+      }, { ...createMockRoutingDeps({ query: async () => records }), maxResponseBytes });
+      const text = reply.content[0].text;
+      const { data, metadata } = JSON.parse(text);
+      assert(Buffer.byteLength(text) <= maxResponseBytes);
+      assert.equal(metadata.response_bytes, Buffer.byteLength(text));
+      assert.equal(data.rows.length, metadata.row_count);
+      assert.equal(metadata.query_truncated, data.rows.length < records.length);
+      for (const [index, row] of data.rows.entries()) {
+        assert.deepEqual(row, [String(index), records[index].campaign.name, index % 2 ? 'PAUSED' : null]);
+      }
+    }
+  });
+
   test('allows queries containing REMOVED, update, create, or delete in clauses/identifiers', async () => {
     let executedQuery = null;
     const deps = createMockRoutingDeps({

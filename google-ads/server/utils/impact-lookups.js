@@ -1,5 +1,5 @@
 /**
- * Phase 5 summary lookups for propose_changes:
+ * Impact lookups for propose_changes:
  *   1. Shared impact: how many campaigns are affected and which, for shared budgets,
  *      portfolio bidding strategies, shared negative lists (via campaign_shared_set),
  *      shared assets (campaign/ad_group/asset_group/customer_asset), shared asset sets
@@ -81,7 +81,7 @@ function isSafeRn(rn) {
 }
 
 function quoteInList(rns) {
-  return rns.map(rn => `'${rn.replace(/'/g, "\\'")}'`).join(', ');
+  return Array.from(rns, rn => `'${rn.replace(/'/g, "\\'")}'`).join(', ');
 }
 
 function microsToCurrencyAmount(micros) {
@@ -170,18 +170,118 @@ function extractCampaignSummary(row) {
   };
 }
 
-function addCost(map, key, deltaMicros, meta = {}) {
-  const prev = map.get(key) || { cost_micros: 0, ...meta };
-  prev.cost_micros += Number(deltaMicros || 0);
-  if (!prev.name && meta.name) prev.name = meta.name;
-  if (!prev.entity && meta.entity) prev.entity = meta.entity;
-  if (!prev.campaignRn && meta.campaignRn) prev.campaignRn = meta.campaignRn;
-  if (!prev.adGroupRn && meta.adGroupRn) prev.adGroupRn = meta.adGroupRn;
-  if (!prev.listingGroupType && meta.listingGroupType) prev.listingGroupType = meta.listingGroupType;
-  if (!prev.parentCriterionRn && meta.parentCriterionRn) prev.parentCriterionRn = meta.parentCriterionRn;
-  if (meta.campaignRn && prev.campaignRns) prev.campaignRns.add(meta.campaignRn);
-  if (meta.adGroupRn && prev.adGroupRns) prev.adGroupRns.add(meta.adGroupRn);
-  map.set(key, prev);
+// Membership queries deliberately omit metrics and dates. Campaigns with no
+// impressions still matter for a shared edit. A removed link never counts.
+const CAMPAIGN_FIELDS = 'campaign.resource_name, campaign.id, campaign.name, campaign.status';
+
+function campaignLinks(rns, complete) {
+  return new Map([...rns].map(rn => [rn, {
+    ok: complete, active: new Map(), linkedRns: new Set(), isCustomerLevel: false,
+  }]));
+}
+
+function linkCampaign(bucket, row) {
+  if (!bucket) return;
+  const campaign = extractCampaignSummary(row);
+  if (!campaign) return;
+  bucket.linkedRns.add(campaign.resource_name);
+  if (campaign.status !== 'REMOVED') bucket.active.set(campaign.resource_name, campaign);
+}
+
+async function loadCampaignOwners(query, rns, field, label) {
+  if (!rns.size) return new Map();
+  const result = await query(label,
+    `SELECT ${CAMPAIGN_FIELDS}, campaign.${field} FROM campaign WHERE campaign.${field} IN (${quoteInList(rns)})`);
+  const owners = campaignLinks(rns, result.ok);
+  for (const row of result.rows) linkCampaign(owners.get(row?.campaign?.[field]), row);
+  return owners;
+}
+
+async function loadNegativeLists(query, rns) {
+  if (!rns.size) return new Map();
+  const [campaigns, customer] = await Promise.all([
+    query('Shared negative list impact (campaign_shared_set)',
+      `SELECT campaign_shared_set.shared_set, campaign_shared_set.status, ${CAMPAIGN_FIELDS} FROM campaign_shared_set WHERE campaign_shared_set.shared_set IN (${quoteInList(rns)})`),
+    query('Shared negative list impact (customer_negative_criterion)',
+      "SELECT customer_negative_criterion.type, customer_negative_criterion.negative_keyword_list.shared_set, customer_negative_criterion.placement_list.shared_set FROM customer_negative_criterion WHERE customer_negative_criterion.type IN ('NEGATIVE_KEYWORD_LIST', 'PLACEMENT_LIST')"),
+  ]);
+  const lists = campaignLinks(rns, campaigns.ok && customer.ok);
+  for (const row of campaigns.rows) {
+    const link = row?.campaign_shared_set;
+    if (normalizeStatus(link?.status, 'CampaignSharedSetStatus') !== 'REMOVED') {
+      linkCampaign(lists.get(link?.shared_set), row);
+    }
+  }
+  for (const row of customer.rows) {
+    const rule = row?.customer_negative_criterion;
+    const bucket = lists.get(rule?.negative_keyword_list?.shared_set || rule?.placement_list?.shared_set);
+    if (bucket) bucket.isCustomerLevel = true;
+  }
+  return lists;
+}
+
+async function loadAssetLinks(query, rns, field) {
+  if (!rns.size) return new Map();
+  const isSet = field === 'asset_set';
+  const statusType = isSet ? 'AssetSetLinkStatus' : 'AssetLinkStatus';
+  const owners = isSet ? ['campaign', 'ad_group', 'customer'] : ['campaign', 'ad_group', 'asset_group', 'customer'];
+  const inList = quoteInList(rns);
+  const results = await Promise.all(owners.map(async owner => {
+    const source = `${owner}_${field}`;
+    const columns = owner === 'customer' ? '' : ', ' + CAMPAIGN_FIELDS;
+    const result = await query(`Shared asset${isSet ? ' set' : ''} (${source})`,
+      `SELECT ${source}.${field}, ${source}.status${columns} FROM ${source} WHERE ${source}.${field} IN (${inList})`);
+    return { source, owner, ...result };
+  }));
+  const assets = campaignLinks(rns, results.every(result => result.ok));
+  for (const { source, owner, rows } of results) {
+    for (const row of rows) {
+      const link = row?.[source];
+      const bucket = assets.get(link?.[field]);
+      if (!bucket || normalizeStatus(link?.status, statusType) === 'REMOVED') continue;
+      if (owner === 'customer') bucket.isCustomerLevel = true;
+      else linkCampaign(bucket, row);
+    }
+  }
+  return assets;
+}
+
+// Spend has no status filter. Keep totals by campaign as well as by owner so
+// a proposal touching both a budget and a campaign doesn't double-count spend.
+async function loadOwnerSpend(query, rns, field, label) {
+  const totals = new Map();
+  if (!rns.size) return totals;
+  const result = await query(`Trailing 30d ${label} spend`,
+    `SELECT campaign.resource_name, campaign.name, campaign.${field}, metrics.cost_micros FROM campaign WHERE campaign.${field} IN (${quoteInList(rns)}) AND segments.date DURING LAST_30_DAYS`);
+  if (!result.ok) return null;
+  for (const row of result.rows) {
+    const owner = row?.campaign?.[field];
+    if (!owner) continue;
+    const cost = Number(row?.metrics?.cost_micros || 0);
+    const total = totals.get(owner) || { micros: 0, campaigns: new Map() };
+    total.micros += cost;
+    const rn = row.campaign.resource_name;
+    if (rn) total.campaigns.set(rn, (total.campaigns.get(rn) || 0) + cost);
+    totals.set(owner, total);
+  }
+  return totals;
+}
+
+async function loadAccountCampaigns(query) {
+  const result = await query('Account-level affected campaigns',
+    `SELECT ${CAMPAIGN_FIELDS} FROM campaign WHERE campaign.status != 'REMOVED' LIMIT 10000`);
+  const active = new Map();
+  for (const row of result.rows) {
+    const campaign = extractCampaignSummary(row);
+    if (campaign) active.set(campaign.resource_name, campaign);
+  }
+  return { ok: result.ok, active };
+}
+
+async function loadAccountSpend(query) {
+  const result = await query('Trailing 30d account spend',
+    'SELECT metrics.cost_micros FROM customer WHERE segments.date DURING LAST_30_DAYS');
+  return { ok: result.ok, cost_micros: result.rows.reduce((sum, row) => sum + Number(row?.metrics?.cost_micros || 0), 0) };
 }
 
 /**
@@ -432,14 +532,13 @@ export async function buildImpactLookups(
     }
   };
 
-  // 1. Collect targets needed for shared-impact and spend queries
+  // Collect targets needed for shared-impact and spend queries
   const budgetRns = new Set();
   const portfolioRns = new Set();
   const sharedSetRns = new Set();
   const assetRns = new Set();
   const assetSetRns = new Set();
-  let needAccountCampaigns = false;
-  let needAccountSpend = false;
+  let needAccount = false;
 
   const directCampaignRns = new Set();
   const directAdGroupRns = new Set();
@@ -526,14 +625,12 @@ export async function buildImpactLookups(
     }
 
     if (entity === 'conversion_action') {
-      needAccountCampaigns = true;
-      needAccountSpend = true;
+      needAccount = true;
       return { kind: 'conversion_action', targetRn: rn || `customers/${customerId}` };
     }
 
     if (ACCOUNT_LEVEL_ENTITIES.has(entity)) {
-      needAccountCampaigns = true;
-      needAccountSpend = true;
+      needAccount = true;
       return { kind: 'account', targetRn: `customers/${customerId}` };
     }
 
@@ -667,570 +764,91 @@ export async function buildImpactLookups(
     return { kind: 'other', targetRn: rn };
   });
 
-  // 2. Fetch currency code (cached per credential + customer) only if any op needs spend
-  const needsAnySpend = opMeta.some(m => m.kind !== 'new_create' && m.kind !== 'non_spend' && m.kind !== 'other');
-  let currency = null;
-  if (needsAnySpend) {
-    const currencyResult = await getAccountCurrencyCode(customer, { credentialKey, customerId });
-    currency = currencyResult.currency;
-    if (!currency && currencyResult.error) {
-      warnings.push(`Account currency lookup failed (not available): ${currencyResult.error}`);
-    }
-  }
+  // Fetch independent reads together. Only membership can expand the set of
+  // campaigns or turn a targeted lookup into a customer-wide one.
+  const needsSpend = opMeta.some(m => !['new_create', 'non_spend', 'other'].includes(m.kind));
+  const currencyRequest = needsSpend ? getAccountCurrencyCode(customer, { credentialKey, customerId }) : null;
+  const [budgetCampaigns, portfolioCampaigns, sharedSetCampaigns, assetCampaigns, assetSetCampaigns] = await Promise.all([
+    loadCampaignOwners(safeQuery, budgetRns, 'campaign_budget', 'Shared budget impact'),
+    loadCampaignOwners(safeQuery, portfolioRns, 'bidding_strategy', 'Portfolio bidding strategy impact'),
+    loadNegativeLists(safeQuery, sharedSetRns),
+    loadAssetLinks(safeQuery, assetRns, 'asset'),
+    loadAssetLinks(safeQuery, assetSetRns, 'asset_set'),
+  ]);
 
-  // 3. Shared-impact membership lookups (NO metrics/date filter so 0-impression campaigns are included)
-  const budgetCampaigns = new Map(); // budgetRn -> { ok, active: Map<campRn, summary>, linkedRns: Set<campRn> }
-  const portfolioCampaigns = new Map();
-  const sharedSetCampaigns = new Map();
-  const assetCampaigns = new Map();
-  const assetSetCampaigns = new Map();
-  let accountCampaignsState = null;
-
-  const sharedTasks = [];
-
-  if (budgetRns.size > 0) {
-    sharedTasks.push((async () => {
-      const rns = [...budgetRns];
-      const res = await safeQuery(
-        'Shared budget impact',
-        `SELECT campaign.resource_name, campaign.id, campaign.name, campaign.status, campaign.campaign_budget FROM campaign WHERE campaign.campaign_budget IN (${quoteInList(rns)})`
-      );
-      for (const rn of rns) {
-        budgetCampaigns.set(rn, { ok: res.ok, active: new Map(), linkedRns: new Set() });
-      }
-      if (res.ok) {
-        for (const row of res.rows) {
-          const bRn = row?.campaign?.campaign_budget;
-          const camp = extractCampaignSummary(row);
-          if (!bRn || !camp || !budgetCampaigns.has(bRn)) continue;
-          const bucket = budgetCampaigns.get(bRn);
-          bucket.linkedRns.add(camp.resource_name);
-          if (camp.status !== 'REMOVED') bucket.active.set(camp.resource_name, camp);
-        }
-      }
-    })());
-  }
-
-  if (portfolioRns.size > 0) {
-    sharedTasks.push((async () => {
-      const rns = [...portfolioRns];
-      const res = await safeQuery(
-        'Portfolio bidding strategy impact',
-        `SELECT campaign.resource_name, campaign.id, campaign.name, campaign.status, campaign.bidding_strategy FROM campaign WHERE campaign.bidding_strategy IN (${quoteInList(rns)})`
-      );
-      for (const rn of rns) {
-        portfolioCampaigns.set(rn, { ok: res.ok, active: new Map(), linkedRns: new Set() });
-      }
-      if (res.ok) {
-        for (const row of res.rows) {
-          const pRn = row?.campaign?.bidding_strategy;
-          const camp = extractCampaignSummary(row);
-          if (!pRn || !camp || !portfolioCampaigns.has(pRn)) continue;
-          const bucket = portfolioCampaigns.get(pRn);
-          bucket.linkedRns.add(camp.resource_name);
-          if (camp.status !== 'REMOVED') bucket.active.set(camp.resource_name, camp);
-        }
-      }
-    })());
-  }
-
-  if (sharedSetRns.size > 0) {
-    sharedTasks.push((async () => {
-      const rns = [...sharedSetRns];
-      const [campLinkRes, custNegRes] = await Promise.all([
-        safeQuery(
-          'Shared negative list impact (campaign_shared_set)',
-          `SELECT campaign_shared_set.shared_set, campaign_shared_set.status, campaign.resource_name, campaign.id, campaign.name, campaign.status FROM campaign_shared_set WHERE campaign_shared_set.shared_set IN (${quoteInList(rns)})`
-        ),
-        safeQuery(
-          'Shared negative list impact (customer_negative_criterion)',
-          `SELECT customer_negative_criterion.type, customer_negative_criterion.negative_keyword_list.shared_set, customer_negative_criterion.placement_list.shared_set FROM customer_negative_criterion WHERE customer_negative_criterion.type IN ('NEGATIVE_KEYWORD_LIST', 'PLACEMENT_LIST')`
-        ),
-      ]);
-
-      const anyOk = campLinkRes.ok || custNegRes.ok;
-      const allOk = campLinkRes.ok && custNegRes.ok;
-
-      for (const rn of rns) {
-        sharedSetCampaigns.set(rn, {
-          ok: allOk,
-          partialOk: anyOk,
-          active: new Map(),
-          linkedRns: new Set(),
-          isCustomerLevel: false,
-        });
-      }
-
-      if (campLinkRes.ok) {
-        for (const row of campLinkRes.rows) {
-          const ssRn = row?.campaign_shared_set?.shared_set;
-          const linkStatus = normalizeStatus(row?.campaign_shared_set?.status, 'CampaignSharedSetStatus');
-          const camp = extractCampaignSummary(row);
-          if (!ssRn || !camp || !sharedSetCampaigns.has(ssRn)) continue;
-          // Exclude REMOVED relationships (unlinked campaigns); keep PAUSED/REMOVED campaigns with active links
-          if (linkStatus === 'REMOVED') continue;
-          const bucket = sharedSetCampaigns.get(ssRn);
-          bucket.linkedRns.add(camp.resource_name);
-          if (camp.status !== 'REMOVED') {
-            bucket.active.set(camp.resource_name, camp);
-          }
-        }
-      }
-
-      if (custNegRes.ok) {
-        for (const row of custNegRes.rows) {
-          const cnc = row?.customer_negative_criterion;
-          const ssRn =
-            cnc?.negative_keyword_list?.shared_set ||
-            cnc?.placement_list?.shared_set ||
-            null;
-          if (ssRn && sharedSetCampaigns.has(ssRn)) {
-            sharedSetCampaigns.get(ssRn).isCustomerLevel = true;
-            needAccountCampaigns = true;
-            needAccountSpend = true;
-          }
-        }
-      }
-    })());
-  }
-
-  if (assetRns.size > 0) {
-    sharedTasks.push((async () => {
-      const rns = [...assetRns];
-      const inList = quoteInList(rns);
-      const [campAssetRes, adGroupAssetRes, assetGroupAssetRes, custAssetRes] = await Promise.all([
-        safeQuery('Shared asset (campaign_asset)', `SELECT campaign_asset.asset, campaign_asset.status, campaign.resource_name, campaign.id, campaign.name, campaign.status FROM campaign_asset WHERE campaign_asset.asset IN (${inList})`),
-        safeQuery('Shared asset (ad_group_asset)', `SELECT ad_group_asset.asset, ad_group_asset.status, campaign.resource_name, campaign.id, campaign.name, campaign.status FROM ad_group_asset WHERE ad_group_asset.asset IN (${inList})`),
-        safeQuery('Shared asset (asset_group_asset)', `SELECT asset_group_asset.asset, asset_group_asset.status, campaign.resource_name, campaign.id, campaign.name, campaign.status FROM asset_group_asset WHERE asset_group_asset.asset IN (${inList})`),
-        safeQuery('Shared asset (customer_asset)', `SELECT customer_asset.asset, customer_asset.status FROM customer_asset WHERE customer_asset.asset IN (${inList})`),
-      ]);
-
-      const anyOk = campAssetRes.ok || adGroupAssetRes.ok || assetGroupAssetRes.ok || custAssetRes.ok;
-      const allOk = campAssetRes.ok && adGroupAssetRes.ok && assetGroupAssetRes.ok && custAssetRes.ok;
-
-      for (const rn of rns) {
-        assetCampaigns.set(rn, {
-          ok: allOk,
-          partialOk: anyOk,
-          active: new Map(),
-          linkedRns: new Set(),
-          isCustomerLevel: false,
-        });
-      }
-
-      const ingestLinkRows = (res, linkKey) => {
-        if (!res.ok) return;
-        for (const row of res.rows) {
-          const aRn = row?.[linkKey]?.asset;
-          const linkStatus = normalizeStatus(row?.[linkKey]?.status, 'AssetLinkStatus');
-          const camp = extractCampaignSummary(row);
-          if (!aRn || !camp || !assetCampaigns.has(aRn)) continue;
-          if (linkStatus === 'REMOVED') continue;
-          const bucket = assetCampaigns.get(aRn);
-          bucket.linkedRns.add(camp.resource_name);
-          if (camp.status !== 'REMOVED') {
-            bucket.active.set(camp.resource_name, camp);
-          }
-        }
-      };
-
-      ingestLinkRows(campAssetRes, 'campaign_asset');
-      ingestLinkRows(adGroupAssetRes, 'ad_group_asset');
-      ingestLinkRows(assetGroupAssetRes, 'asset_group_asset');
-
-      if (custAssetRes.ok) {
-        for (const row of custAssetRes.rows) {
-          const aRn = row?.customer_asset?.asset;
-          const linkStatus = normalizeStatus(row?.customer_asset?.status, 'AssetLinkStatus');
-          if (aRn && assetCampaigns.has(aRn) && linkStatus !== 'REMOVED') {
-            assetCampaigns.get(aRn).isCustomerLevel = true;
-            needAccountCampaigns = true;
-            needAccountSpend = true;
-          }
-        }
-      }
-    })());
-  }
-
-  if (assetSetRns.size > 0) {
-    sharedTasks.push((async () => {
-      const rns = [...assetSetRns];
-      const inList = quoteInList(rns);
-      const [campSetRes, agSetRes, custSetRes] = await Promise.all([
-        safeQuery('Shared asset set (campaign_asset_set)', `SELECT campaign_asset_set.asset_set, campaign_asset_set.status, campaign.resource_name, campaign.id, campaign.name, campaign.status FROM campaign_asset_set WHERE campaign_asset_set.asset_set IN (${inList})`),
-        safeQuery('Shared asset set (ad_group_asset_set)', `SELECT ad_group_asset_set.asset_set, ad_group_asset_set.status, campaign.resource_name, campaign.id, campaign.name, campaign.status FROM ad_group_asset_set WHERE ad_group_asset_set.asset_set IN (${inList})`),
-        safeQuery('Shared asset set (customer_asset_set)', `SELECT customer_asset_set.asset_set, customer_asset_set.status FROM customer_asset_set WHERE customer_asset_set.asset_set IN (${inList})`),
-      ]);
-
-      const anyOk = campSetRes.ok || agSetRes.ok || custSetRes.ok;
-      const allOk = campSetRes.ok && agSetRes.ok && custSetRes.ok;
-
-      for (const rn of rns) {
-        assetSetCampaigns.set(rn, {
-          ok: allOk,
-          partialOk: anyOk,
-          active: new Map(),
-          linkedRns: new Set(),
-          isCustomerLevel: false,
-        });
-      }
-
-      const ingestAssetSetRows = (res, linkKey) => {
-        if (!res.ok) return;
-        for (const row of res.rows) {
-          const setRn = row?.[linkKey]?.asset_set;
-          const linkStatus = normalizeStatus(row?.[linkKey]?.status, 'AssetSetLinkStatus');
-          const camp = extractCampaignSummary(row);
-          if (!setRn || !camp || !assetSetCampaigns.has(setRn)) continue;
-          if (linkStatus === 'REMOVED') continue;
-          const bucket = assetSetCampaigns.get(setRn);
-          bucket.linkedRns.add(camp.resource_name);
-          if (camp.status !== 'REMOVED') {
-            bucket.active.set(camp.resource_name, camp);
-          }
-        }
-      };
-
-      ingestAssetSetRows(campSetRes, 'campaign_asset_set');
-      ingestAssetSetRows(agSetRes, 'ad_group_asset_set');
-
-      if (custSetRes.ok) {
-        for (const row of custSetRes.rows) {
-          const setRn = row?.customer_asset_set?.asset_set;
-          const linkStatus = normalizeStatus(row?.customer_asset_set?.status, 'AssetSetLinkStatus');
-          if (setRn && assetSetCampaigns.has(setRn) && linkStatus !== 'REMOVED') {
-            assetSetCampaigns.get(setRn).isCustomerLevel = true;
-            needAccountCampaigns = true;
-            needAccountSpend = true;
-          }
-        }
-      }
-    })());
-  }
-
-  await Promise.all(sharedTasks);
-
-  // Fetch account-wide active campaigns if needed (conversion actions, account-level ops, customer-level shared assets/sets)
-  if (needAccountCampaigns) {
-    const res = await safeQuery(
-      'Account-level affected campaigns',
-      `SELECT campaign.resource_name, campaign.id, campaign.name, campaign.status FROM campaign WHERE campaign.status != 'REMOVED' LIMIT 10000`
-    );
-    const active = new Map();
-    if (res.ok) {
-      for (const row of res.rows) {
-        const camp = extractCampaignSummary(row);
-        if (camp) active.set(camp.resource_name, camp);
-      }
-    }
-    accountCampaignsState = { ok: res.ok, active };
-  }
-
-  // 4. Trailing 30-day spend lookups (STRICTLY NO STATUS FILTER!)
   const campaignSpendNeeded = new Set(directCampaignRns);
-  for (const bucket of sharedSetCampaigns.values()) {
-    if (!bucket.isCustomerLevel) {
-      for (const cRn of bucket.linkedRns) campaignSpendNeeded.add(cRn);
-    }
-  }
-  for (const bucket of assetCampaigns.values()) {
-    if (!bucket.isCustomerLevel) {
-      for (const cRn of bucket.linkedRns) campaignSpendNeeded.add(cRn);
-    }
-  }
-  for (const bucket of assetSetCampaigns.values()) {
-    if (!bucket.isCustomerLevel) {
-      for (const cRn of bucket.linkedRns) campaignSpendNeeded.add(cRn);
+  for (const links of [sharedSetCampaigns, assetCampaigns, assetSetCampaigns]) {
+    for (const bucket of links.values()) {
+      if (bucket.isCustomerLevel) needAccount = true;
+      else if (bucket.ok) for (const rn of bucket.linkedRns) campaignSpendNeeded.add(rn);
     }
   }
 
-  const campaignSpendByRn = new Map();
-  let campaignSpendOk = true;
-
-  const budgetSpendByRn = new Map();
-  const budgetCampaignCosts = new Map(); // budgetRn -> Map<campRn, cost_micros>
-  let budgetSpendOk = true;
-
-  const portfolioSpendByRn = new Map();
-  const portfolioCampaignCosts = new Map(); // portfolioRn -> Map<campRn, cost_micros>
-  let portfolioSpendOk = true;
-
-  const adGroupSpendByRn = new Map();
-  let adGroupSpendOk = true;
-
-  const adGroupAdSpendByRn = new Map();
-  let adGroupAdSpendOk = true;
-
-  const adSpendByRn = new Map();
-  let adSpendOk = true;
-
-  const keywordSpendByRn = new Map();
-  let keywordSpendOk = true;
-
-  const listingGroupSpendByRn = new Map();
-  let listingGroupSpendOk = true;
-
-  const assetGroupSpendByRn = new Map();
-  let assetGroupSpendOk = true;
-
-  let accountSpendState = null;
-
-  const spendTasks = [];
-
-  if (campaignSpendNeeded.size > 0) {
-    spendTasks.push((async () => {
-      const rns = [...campaignSpendNeeded];
-      const res = await safeQuery(
-        'Trailing 30d campaign spend',
-        `SELECT campaign.resource_name, campaign.id, campaign.name, metrics.cost_micros FROM campaign WHERE campaign.resource_name IN (${quoteInList(rns)}) AND segments.date DURING LAST_30_DAYS`
-      );
-      campaignSpendOk = res.ok;
-      if (res.ok) {
-        for (const row of res.rows) {
-          const rn = row?.campaign?.resource_name;
-          if (rn) {
-            addCost(campaignSpendByRn, rn, row?.metrics?.cost_micros, {
-              entity: 'campaign',
-              name: row?.campaign?.name || '',
-            });
-          }
-        }
+  // A successful lookup with no rows means zero spend. A failed one stays null.
+  async function spend(rns, label, select, key) {
+    const costs = new Map();
+    if (!rns.size) return costs;
+    const result = await safeQuery(`Trailing 30d ${label} spend`,
+      `SELECT ${select} WHERE ${key}.resource_name IN (${quoteInList(rns)}) AND segments.date DURING LAST_30_DAYS`);
+    if (!result.ok) return null;
+    for (const row of result.rows) {
+      const resource = key === 'ad_group_ad.ad' ? row?.ad_group_ad?.ad : row?.[key];
+      const rn = resource?.resource_name;
+      if (!rn) continue;
+      const cost = costs.get(rn) || { cost_micros: 0 };
+      cost.cost_micros += Number(row?.metrics?.cost_micros || 0);
+      cost.name ||= resource.name || resource.keyword?.text || '';
+      cost.campaignRn ||= row.campaign?.resource_name;
+      cost.adGroupRn ||= row.ad_group?.resource_name;
+      if (key === 'ad_group_ad.ad') {
+        // A standalone ad can appear in several groups and campaigns.
+        cost.campaignRns ??= new Set();
+        cost.adGroupRns ??= new Set();
+        if (row.campaign?.resource_name) cost.campaignRns.add(row.campaign.resource_name);
+        if (row.ad_group?.resource_name) cost.adGroupRns.add(row.ad_group.resource_name);
       }
-    })());
+      if (resource.listing_group) {
+        const { type, parent_ad_group_criterion } = resource.listing_group;
+        if (type != null) cost.listingGroupType ||= normalizeStatus(type, 'ListingGroupType');
+        cost.parentCriterionRn ||= parent_ad_group_criterion;
+      }
+      costs.set(rn, cost);
+    }
+    return costs;
   }
 
-  if (budgetRns.size > 0) {
-    spendTasks.push((async () => {
-      const rns = [...budgetRns];
-      // NO status filter: sums across all campaigns (enabled, paused, removed) that used this budget
-      const res = await safeQuery(
-        'Trailing 30d shared budget spend',
-        `SELECT campaign.resource_name, campaign.name, campaign.campaign_budget, metrics.cost_micros FROM campaign WHERE campaign.campaign_budget IN (${quoteInList(rns)}) AND segments.date DURING LAST_30_DAYS`
-      );
-      budgetSpendOk = res.ok;
-      if (res.ok) {
-        for (const row of res.rows) {
-          const bRn = row?.campaign?.campaign_budget;
-          const cRn = row?.campaign?.resource_name;
-          const micros = Number(row?.metrics?.cost_micros || 0);
-          if (bRn) {
-            addCost(budgetSpendByRn, bRn, micros, {
-              entity: 'campaign_budget',
-              name: beforeRecords.get(bRn)?.name || '',
-            });
-            if (cRn) {
-              if (!budgetCampaignCosts.has(bRn)) budgetCampaignCosts.set(bRn, new Map());
-              const cMap = budgetCampaignCosts.get(bRn);
-              cMap.set(cRn, (cMap.get(cRn) || 0) + micros);
-            }
-          }
-        }
-      }
-    })());
+  const [
+    currencyResult, accountCampaignsState, accountSpendState, budgetSpend, portfolioSpend,
+    campaignSpendByRn, adGroupSpendByRn, adGroupAdSpendByRn, adSpendByRn,
+    keywordSpendByRn, listingGroupSpendByRn, assetGroupSpendByRn,
+  ] = await Promise.all([
+    currencyRequest,
+    needAccount ? loadAccountCampaigns(safeQuery) : null,
+    needAccount ? loadAccountSpend(safeQuery) : null,
+    loadOwnerSpend(safeQuery, budgetRns, 'campaign_budget', 'shared budget'),
+    loadOwnerSpend(safeQuery, portfolioRns, 'bidding_strategy', 'portfolio bidding strategy'),
+    spend(campaignSpendNeeded, 'campaign',
+      'campaign.resource_name, campaign.id, campaign.name, metrics.cost_micros FROM campaign', 'campaign'),
+    spend(directAdGroupRns, 'ad_group',
+      'ad_group.resource_name, ad_group.name, campaign.resource_name, metrics.cost_micros FROM ad_group', 'ad_group'),
+    spend(directAdGroupAdRns, 'ad_group_ad',
+      'ad_group_ad.resource_name, ad_group.resource_name, campaign.resource_name, metrics.cost_micros FROM ad_group_ad', 'ad_group_ad'),
+    spend(directAdRns, 'ad',
+      'ad_group_ad.ad.resource_name, ad_group.resource_name, campaign.resource_name, metrics.cost_micros FROM ad_group_ad', 'ad_group_ad.ad'),
+    spend(directKeywordCriterionRns, 'keyword',
+      'ad_group_criterion.resource_name, ad_group_criterion.keyword.text, ad_group.resource_name, campaign.resource_name, metrics.cost_micros FROM keyword_view', 'ad_group_criterion'),
+    spend(directListingGroupCriterionRns, 'product_group',
+      'ad_group_criterion.resource_name, ad_group_criterion.listing_group.type, ad_group_criterion.listing_group.parent_ad_group_criterion, ad_group.resource_name, campaign.resource_name, metrics.cost_micros FROM product_group_view', 'ad_group_criterion'),
+    spend(directAssetGroupRns, 'asset_group',
+      'asset_group.resource_name, asset_group.name, campaign.resource_name, metrics.cost_micros FROM asset_group', 'asset_group'),
+  ]);
+
+  const currency = currencyResult?.currency ?? null;
+  if (!currency && currencyResult?.error) {
+    warnings.unshift(`Account currency lookup failed (not available): ${currencyResult.error}`);
   }
 
-  if (portfolioRns.size > 0) {
-    spendTasks.push((async () => {
-      const rns = [...portfolioRns];
-      // NO status filter: sums across all campaigns that used this portfolio bidding strategy
-      const res = await safeQuery(
-        'Trailing 30d portfolio bidding strategy spend',
-        `SELECT campaign.resource_name, campaign.name, campaign.bidding_strategy, metrics.cost_micros FROM campaign WHERE campaign.bidding_strategy IN (${quoteInList(rns)}) AND segments.date DURING LAST_30_DAYS`
-      );
-      portfolioSpendOk = res.ok;
-      if (res.ok) {
-        for (const row of res.rows) {
-          const pRn = row?.campaign?.bidding_strategy;
-          const cRn = row?.campaign?.resource_name;
-          const micros = Number(row?.metrics?.cost_micros || 0);
-          if (pRn) {
-            addCost(portfolioSpendByRn, pRn, micros, {
-              entity: 'bidding_strategy',
-              name: beforeRecords.get(pRn)?.name || '',
-            });
-            if (cRn) {
-              if (!portfolioCampaignCosts.has(pRn)) portfolioCampaignCosts.set(pRn, new Map());
-              const cMap = portfolioCampaignCosts.get(pRn);
-              cMap.set(cRn, (cMap.get(cRn) || 0) + micros);
-            }
-          }
-        }
-      }
-    })());
-  }
-
-  if (directAdGroupRns.size > 0) {
-    spendTasks.push((async () => {
-      const rns = [...directAdGroupRns];
-      const res = await safeQuery(
-        'Trailing 30d ad_group spend',
-        `SELECT ad_group.resource_name, ad_group.name, campaign.resource_name, metrics.cost_micros FROM ad_group WHERE ad_group.resource_name IN (${quoteInList(rns)}) AND segments.date DURING LAST_30_DAYS`
-      );
-      adGroupSpendOk = res.ok;
-      if (res.ok) {
-        for (const row of res.rows) {
-          const rn = row?.ad_group?.resource_name;
-          if (rn) {
-            addCost(adGroupSpendByRn, rn, row?.metrics?.cost_micros, {
-              entity: 'ad_group',
-              name: row?.ad_group?.name || '',
-              campaignRn: row?.campaign?.resource_name || null,
-            });
-          }
-        }
-      }
-    })());
-  }
-
-  if (directAdGroupAdRns.size > 0) {
-    spendTasks.push((async () => {
-      const rns = [...directAdGroupAdRns];
-      const res = await safeQuery(
-        'Trailing 30d ad_group_ad spend',
-        `SELECT ad_group_ad.resource_name, ad_group.resource_name, campaign.resource_name, metrics.cost_micros FROM ad_group_ad WHERE ad_group_ad.resource_name IN (${quoteInList(rns)}) AND segments.date DURING LAST_30_DAYS`
-      );
-      adGroupAdSpendOk = res.ok;
-      if (res.ok) {
-        for (const row of res.rows) {
-          const rn = row?.ad_group_ad?.resource_name;
-          if (rn) {
-            addCost(adGroupAdSpendByRn, rn, row?.metrics?.cost_micros, {
-              entity: 'ad_group_ad',
-              campaignRn: row?.campaign?.resource_name || null,
-              adGroupRn: row?.ad_group?.resource_name || null,
-            });
-          }
-        }
-      }
-    })());
-  }
-
-  if (directAdRns.size > 0) {
-    spendTasks.push((async () => {
-      const rns = [...directAdRns];
-      const res = await safeQuery(
-        'Trailing 30d ad spend',
-        `SELECT ad_group_ad.ad.resource_name, ad_group.resource_name, campaign.resource_name, metrics.cost_micros FROM ad_group_ad WHERE ad_group_ad.ad.resource_name IN (${quoteInList(rns)}) AND segments.date DURING LAST_30_DAYS`
-      );
-      adSpendOk = res.ok;
-      if (res.ok) {
-        for (const row of res.rows) {
-          const rn = row?.ad_group_ad?.ad?.resource_name;
-          if (rn) {
-            if (!adSpendByRn.has(rn)) {
-              adSpendByRn.set(rn, {
-                cost_micros: 0,
-                entity: 'ad',
-                campaignRns: new Set(),
-                adGroupRns: new Set(),
-              });
-            }
-            addCost(adSpendByRn, rn, row?.metrics?.cost_micros, {
-              entity: 'ad',
-              campaignRn: row?.campaign?.resource_name || null,
-              adGroupRn: row?.ad_group?.resource_name || null,
-            });
-          }
-        }
-      }
-    })());
-  }
-
-  if (directKeywordCriterionRns.size > 0) {
-    spendTasks.push((async () => {
-      const rns = [...directKeywordCriterionRns];
-      const res = await safeQuery(
-        'Trailing 30d keyword spend',
-        `SELECT ad_group_criterion.resource_name, ad_group_criterion.keyword.text, ad_group.resource_name, campaign.resource_name, metrics.cost_micros FROM keyword_view WHERE ad_group_criterion.resource_name IN (${quoteInList(rns)}) AND segments.date DURING LAST_30_DAYS`
-      );
-      keywordSpendOk = res.ok;
-      if (res.ok) {
-        for (const row of res.rows) {
-          const rn = row?.ad_group_criterion?.resource_name;
-          if (rn) {
-            addCost(keywordSpendByRn, rn, row?.metrics?.cost_micros, {
-              entity: 'ad_group_criterion',
-              name: row?.ad_group_criterion?.keyword?.text || '',
-              campaignRn: row?.campaign?.resource_name || null,
-              adGroupRn: row?.ad_group?.resource_name || null,
-            });
-          }
-        }
-      }
-    })());
-  }
-
-  if (directListingGroupCriterionRns.size > 0) {
-    spendTasks.push((async () => {
-      const rns = [...directListingGroupCriterionRns];
-      const res = await safeQuery(
-        'Trailing 30d product_group spend',
-        `SELECT ad_group_criterion.resource_name, ad_group_criterion.listing_group.type, ad_group_criterion.listing_group.parent_ad_group_criterion, ad_group.resource_name, campaign.resource_name, metrics.cost_micros FROM product_group_view WHERE ad_group_criterion.resource_name IN (${quoteInList(rns)}) AND segments.date DURING LAST_30_DAYS`
-      );
-      listingGroupSpendOk = res.ok;
-      if (res.ok) {
-        for (const row of res.rows) {
-          const rn = row?.ad_group_criterion?.resource_name;
-          if (rn) {
-            const rawLgType = row?.ad_group_criterion?.listing_group?.type;
-            addCost(listingGroupSpendByRn, rn, row?.metrics?.cost_micros, {
-              entity: 'ad_group_criterion',
-              campaignRn: row?.campaign?.resource_name || null,
-              adGroupRn: row?.ad_group?.resource_name || null,
-              listingGroupType: rawLgType !== undefined && rawLgType !== null
-                ? normalizeStatus(rawLgType, 'ListingGroupType')
-                : null,
-              parentCriterionRn: row?.ad_group_criterion?.listing_group?.parent_ad_group_criterion || null,
-            });
-          }
-        }
-      }
-    })());
-  }
-
-  if (directAssetGroupRns.size > 0) {
-    spendTasks.push((async () => {
-      const rns = [...directAssetGroupRns];
-      const res = await safeQuery(
-        'Trailing 30d asset_group spend',
-        `SELECT asset_group.resource_name, asset_group.name, campaign.resource_name, metrics.cost_micros FROM asset_group WHERE asset_group.resource_name IN (${quoteInList(rns)}) AND segments.date DURING LAST_30_DAYS`
-      );
-      assetGroupSpendOk = res.ok;
-      if (res.ok) {
-        for (const row of res.rows) {
-          const rn = row?.asset_group?.resource_name;
-          if (rn) {
-            addCost(assetGroupSpendByRn, rn, row?.metrics?.cost_micros, {
-              entity: 'asset_group',
-              name: row?.asset_group?.name || '',
-              campaignRn: row?.campaign?.resource_name || null,
-            });
-          }
-        }
-      }
-    })());
-  }
-
-  if (needAccountSpend) {
-    spendTasks.push((async () => {
-      // NO status filter: sums account-wide spend across all campaigns (enabled, paused, removed)
-      const res = await safeQuery(
-        'Trailing 30d account spend',
-        `SELECT metrics.cost_micros FROM customer WHERE segments.date DURING LAST_30_DAYS`
-      );
-      let totalMicros = 0;
-      if (res.ok) {
-        for (const row of res.rows) {
-          totalMicros += Number(row?.metrics?.cost_micros || 0);
-        }
-      }
-      accountSpendState = { ok: res.ok, cost_micros: totalMicros };
-    })());
-  }
-
-  await Promise.all(spendTasks);
-
-  // 5. Assemble per-operation shared_impact + trailing_30d_spend AND non-overlapping proposal-level summary
+  // Assemble per-operation shared_impact + trailing_30d_spend AND non-overlapping proposal-level summary
   const summaryEntities = new Map(); // dedupeKey -> { entity, resource_name, name, amount, cost_micros }
   const spendCoverages = [];
   let anySpendAvailable = false;
@@ -1291,312 +909,140 @@ export async function buildImpactLookups(
     return { level: 'campaigns', campaignRns, campaignCosts };
   };
 
-  const sumCampaignSpendForSet = (rnSet) => {
-    let total = 0;
-    for (const cRn of rnSet) {
-      total += campaignSpendByRn.get(cRn)?.cost_micros || 0;
+  const sharedImpact = (scope, bucket, extra = {}) => bucket?.ok
+    ? { status: 'available', scope, ...extra, ...formatCampaignList(bucket.active, maxSharedCampaignsDetail) }
+    : { status: 'not_available', scope, reason: 'not available' };
+
+  function accountImpact(scope) {
+    const upperBound = scope === 'shared_negative_list' || scope === 'conversion_action';
+    const info = { account_level: true };
+    if (upperBound) {
+      info.is_upper_bound = true;
+      info.note = scope === 'conversion_action'
+        ? 'Account-wide upper bound: actual affected campaigns depend on customer/campaign conversion goals, custom goals, and primary_for_goal settings (manager-owned conversion actions may also affect other accounts).'
+        : 'Linked at the account level via customer_negative_criterion; all active campaigns in the account are shown as an upper bound.';
     }
-    return total;
-  };
+    const micros = accountSpendState?.cost_micros;
+    return {
+      shared_impact: sharedImpact(scope, accountCampaignsState, info),
+      trailing_30d_spend: accountSpendState?.ok
+        ? makeAvailableSpend(micros, upperBound ? 'account_upper_bound' : 'account', `customers/${customerId}`, 'customer', {
+            isUpperBound: upperBound, coverage: { level: 'account', costMicros: micros },
+          })
+        : makeUnavailableSpend(),
+    };
+  }
+
+  function linkedImpact(meta, bucket, entity) {
+    if (bucket?.isCustomerLevel) return accountImpact(meta.kind);
+    const out = { shared_impact: sharedImpact(meta.kind, bucket) };
+    if (!bucket?.ok || !campaignSpendByRn) {
+      out.trailing_30d_spend = makeUnavailableSpend();
+      return out;
+    }
+    const coverage = buildCampaignSetCoverage(bucket.linkedRns);
+    let total = 0;
+    for (const micros of coverage.campaignCosts.values()) total += micros;
+    out.trailing_30d_spend = makeAvailableSpend(total, 'shared_campaigns', meta.targetRn, entity, {
+      name: entity === 'shared_set' ? beforeRecords.get(meta.targetRn)?.name : '',
+      coverage,
+    });
+    return out;
+  }
 
   const perOperation = opMeta.map((meta, idx) => {
     const op = normalizedOps[idx];
     const out = {};
+    const rn = meta.targetRn;
+    const before = beforeRecords.get(rn);
 
     switch (meta.kind) {
-      case 'shared_budget': {
-        const bucket = budgetCampaigns.get(meta.targetRn);
-        out.shared_impact = bucket?.ok
-          ? { status: 'available', scope: 'shared_budget', ...formatCampaignList(bucket.active, maxSharedCampaignsDetail) }
-          : { status: 'not_available', scope: 'shared_budget', reason: 'not available' };
-        const micros = budgetSpendByRn.get(meta.targetRn)?.cost_micros || 0;
-        const cMap = budgetCampaignCosts.get(meta.targetRn) || new Map();
-        out.trailing_30d_spend = budgetSpendOk
-          ? makeAvailableSpend(micros, 'shared_campaigns', meta.targetRn, 'campaign_budget', {
-              name: beforeRecords.get(meta.targetRn)?.name || '',
-              coverage: buildCampaignSetCoverage(bucket?.linkedRns || new Set(), cMap),
-            })
-          : makeUnavailableSpend();
-        break;
-      }
-
+      case 'shared_budget':
       case 'portfolio_bidding_strategy': {
-        const bucket = portfolioCampaigns.get(meta.targetRn);
-        out.shared_impact = bucket?.ok
-          ? { status: 'available', scope: 'portfolio_bidding_strategy', ...formatCampaignList(bucket.active, maxSharedCampaignsDetail) }
-          : { status: 'not_available', scope: 'portfolio_bidding_strategy', reason: 'not available' };
-        const micros = portfolioSpendByRn.get(meta.targetRn)?.cost_micros || 0;
-        const cMap = portfolioCampaignCosts.get(meta.targetRn) || new Map();
-        out.trailing_30d_spend = portfolioSpendOk
-          ? makeAvailableSpend(micros, 'shared_campaigns', meta.targetRn, 'bidding_strategy', {
-              name: beforeRecords.get(meta.targetRn)?.name || '',
-              coverage: buildCampaignSetCoverage(bucket?.linkedRns || new Set(), cMap),
+        const isBudget = meta.kind === 'shared_budget';
+        const bucket = (isBudget ? budgetCampaigns : portfolioCampaigns).get(rn);
+        const costs = isBudget ? budgetSpend : portfolioSpend;
+        const total = costs?.get(rn);
+        out.shared_impact = sharedImpact(meta.kind, bucket);
+        out.trailing_30d_spend = costs
+          ? makeAvailableSpend(total?.micros || 0, 'shared_campaigns', rn, isBudget ? 'campaign_budget' : 'bidding_strategy', {
+              name: before?.name || '',
+              coverage: buildCampaignSetCoverage(bucket?.linkedRns || new Set(), total?.campaigns || new Map()),
             })
           : makeUnavailableSpend();
         break;
       }
-
-      case 'shared_negative_list': {
-        const bucket = sharedSetCampaigns.get(meta.targetRn);
-        if (!bucket || !bucket.partialOk) {
-          out.shared_impact = { status: 'not_available', scope: 'shared_negative_list', reason: 'not available' };
-          out.trailing_30d_spend = makeUnavailableSpend();
-        } else if (bucket.isCustomerLevel) {
-          out.shared_impact = accountCampaignsState?.ok
-            ? {
-                status: 'available',
-                scope: 'shared_negative_list',
-                account_level: true,
-                is_upper_bound: true,
-                note:
-                  'Linked at the account level via customer_negative_criterion; ' +
-                  'all active campaigns in the account are shown as an upper bound.',
-                ...formatCampaignList(accountCampaignsState.active, maxSharedCampaignsDetail),
-              }
-            : { status: 'not_available', scope: 'shared_negative_list', reason: 'not available' };
-          out.trailing_30d_spend = accountSpendState?.ok
-            ? makeAvailableSpend(accountSpendState.cost_micros, 'account_upper_bound', `customers/${customerId}`, 'customer', {
-                isUpperBound: true,
-                coverage: { level: 'account', costMicros: accountSpendState.cost_micros },
-              })
-            : makeUnavailableSpend();
-        } else {
-          out.shared_impact = bucket.ok
-            ? { status: 'available', scope: 'shared_negative_list', ...formatCampaignList(bucket.active, maxSharedCampaignsDetail) }
-            : { status: 'not_available', scope: 'shared_negative_list', reason: 'not available' };
-          out.trailing_30d_spend = (bucket.ok && campaignSpendOk)
-            ? makeAvailableSpend(sumCampaignSpendForSet(bucket.linkedRns), 'shared_campaigns', meta.targetRn, 'shared_set', {
-                name: beforeRecords.get(meta.targetRn)?.name || '',
-                coverage: buildCampaignSetCoverage(bucket.linkedRns),
-              })
-            : makeUnavailableSpend();
-        }
-        break;
-      }
-
-      case 'shared_asset': {
-        const bucket = assetCampaigns.get(meta.targetRn);
-        if (!bucket || !bucket.partialOk) {
-          out.shared_impact = { status: 'not_available', scope: 'shared_asset', reason: 'not available' };
-          out.trailing_30d_spend = makeUnavailableSpend();
-        } else if (bucket.isCustomerLevel) {
-          out.shared_impact = accountCampaignsState?.ok
-            ? { status: 'available', scope: 'shared_asset', account_level: true, ...formatCampaignList(accountCampaignsState.active, maxSharedCampaignsDetail) }
-            : { status: 'not_available', scope: 'shared_asset', reason: 'not available' };
-          out.trailing_30d_spend = accountSpendState?.ok
-            ? makeAvailableSpend(accountSpendState.cost_micros, 'account', `customers/${customerId}`, 'customer', {
-                coverage: { level: 'account', costMicros: accountSpendState.cost_micros },
-              })
-            : makeUnavailableSpend();
-        } else {
-          out.shared_impact = bucket.ok
-            ? { status: 'available', scope: 'shared_asset', ...formatCampaignList(bucket.active, maxSharedCampaignsDetail) }
-            : { status: 'not_available', scope: 'shared_asset', reason: 'not available' };
-          out.trailing_30d_spend = (bucket.ok && campaignSpendOk)
-            ? makeAvailableSpend(sumCampaignSpendForSet(bucket.linkedRns), 'shared_campaigns', meta.targetRn, 'asset', {
-                coverage: buildCampaignSetCoverage(bucket.linkedRns),
-              })
-            : makeUnavailableSpend();
-        }
-        break;
-      }
-
-      case 'shared_asset_set': {
-        const bucket = assetSetCampaigns.get(meta.targetRn);
-        if (!bucket || !bucket.partialOk) {
-          out.shared_impact = { status: 'not_available', scope: 'shared_asset_set', reason: 'not available' };
-          out.trailing_30d_spend = makeUnavailableSpend();
-        } else if (bucket.isCustomerLevel) {
-          out.shared_impact = accountCampaignsState?.ok
-            ? { status: 'available', scope: 'shared_asset_set', account_level: true, ...formatCampaignList(accountCampaignsState.active, maxSharedCampaignsDetail) }
-            : { status: 'not_available', scope: 'shared_asset_set', reason: 'not available' };
-          out.trailing_30d_spend = accountSpendState?.ok
-            ? makeAvailableSpend(accountSpendState.cost_micros, 'account', `customers/${customerId}`, 'customer', {
-                coverage: { level: 'account', costMicros: accountSpendState.cost_micros },
-              })
-            : makeUnavailableSpend();
-        } else {
-          out.shared_impact = bucket.ok
-            ? { status: 'available', scope: 'shared_asset_set', ...formatCampaignList(bucket.active, maxSharedCampaignsDetail) }
-            : { status: 'not_available', scope: 'shared_asset_set', reason: 'not available' };
-          out.trailing_30d_spend = (bucket.ok && campaignSpendOk)
-            ? makeAvailableSpend(sumCampaignSpendForSet(bucket.linkedRns), 'shared_campaigns', meta.targetRn, 'asset_set', {
-                coverage: buildCampaignSetCoverage(bucket.linkedRns),
-              })
-            : makeUnavailableSpend();
-        }
-        break;
-      }
-
-      case 'conversion_action': {
-        out.shared_impact = accountCampaignsState?.ok
-          ? {
-              status: 'available',
-              scope: 'conversion_action',
-              account_level: true,
-              is_upper_bound: true,
-              note:
-                'Account-wide upper bound: actual affected campaigns depend on customer/campaign conversion goals, ' +
-                'custom goals, and primary_for_goal settings (manager-owned conversion actions may also affect other accounts).',
-              ...formatCampaignList(accountCampaignsState.active, maxSharedCampaignsDetail),
-            }
-          : { status: 'not_available', scope: 'conversion_action', reason: 'not available' };
-        out.trailing_30d_spend = accountSpendState?.ok
-          ? makeAvailableSpend(accountSpendState.cost_micros, 'account_upper_bound', `customers/${customerId}`, 'customer', {
-              isUpperBound: true,
-              coverage: { level: 'account', costMicros: accountSpendState.cost_micros },
-            })
-          : makeUnavailableSpend();
-        break;
-      }
-
-      case 'account': {
-        out.shared_impact = accountCampaignsState?.ok
-          ? { status: 'available', scope: 'account', account_level: true, ...formatCampaignList(accountCampaignsState.active, maxSharedCampaignsDetail) }
-          : { status: 'not_available', scope: 'account', reason: 'not available' };
-        out.trailing_30d_spend = accountSpendState?.ok
-          ? makeAvailableSpend(accountSpendState.cost_micros, 'account', `customers/${customerId}`, 'customer', {
-              coverage: { level: 'account', costMicros: accountSpendState.cost_micros },
-            })
-          : makeUnavailableSpend();
-        break;
-      }
+      case 'shared_negative_list':
+        return linkedImpact(meta, sharedSetCampaigns.get(rn), 'shared_set');
+      case 'shared_asset':
+        return linkedImpact(meta, assetCampaigns.get(rn), 'asset');
+      case 'shared_asset_set':
+        return linkedImpact(meta, assetSetCampaigns.get(rn), 'asset_set');
+      case 'conversion_action':
+      case 'account':
+        return accountImpact(meta.kind);
 
       case 'campaign':
       case 'campaign_link': {
-        const entry = campaignSpendByRn.get(meta.targetRn);
-        const micros = entry?.cost_micros || 0;
-        out.trailing_30d_spend = campaignSpendOk
-          ? makeAvailableSpend(micros, 'campaign', meta.targetRn, 'campaign', {
-              name: entry?.name || beforeRecords.get(meta.targetRn)?.name || '',
-              coverage: {
-                level: 'campaigns',
-                campaignRns: new Set([meta.targetRn]),
-                campaignCosts: new Map([[meta.targetRn, micros]]),
-              },
+        const entry = campaignSpendByRn?.get(rn);
+        out.trailing_30d_spend = campaignSpendByRn
+          ? makeAvailableSpend(entry?.cost_micros || 0, 'campaign', rn, 'campaign', {
+              name: entry?.name || before?.name || '',
+              coverage: buildCampaignSetCoverage([rn]),
             })
           : makeUnavailableSpend();
         break;
       }
-
-      case 'ad_group': {
-        const entry = adGroupSpendByRn.get(meta.targetRn);
+      case 'ad_group':
+      case 'asset_group': {
+        const costs = meta.kind === 'ad_group' ? adGroupSpendByRn : assetGroupSpendByRn;
+        const entry = costs?.get(rn);
         const micros = entry?.cost_micros || 0;
-        const parentCampaignRn = entry?.campaignRn || beforeRecords.get(meta.targetRn)?.campaign || null;
-        out.trailing_30d_spend = adGroupSpendOk
-          ? makeAvailableSpend(micros, 'ad_group', meta.targetRn, 'ad_group', {
-              name: entry?.name || beforeRecords.get(meta.targetRn)?.name || '',
-              coverage: { level: 'ad_group', rn: meta.targetRn, parentCampaignRn, costMicros: micros },
+        out.trailing_30d_spend = costs
+          ? makeAvailableSpend(micros, meta.kind, rn, meta.kind, {
+              name: entry?.name || before?.name || '',
+              coverage: { level: meta.kind, rn, parentCampaignRn: entry?.campaignRn || before?.campaign || null, costMicros: micros },
             })
           : makeUnavailableSpend();
         break;
       }
-
-      case 'ad_group_ad': {
-        const entry = adGroupAdSpendByRn.get(meta.targetRn);
-        const micros = entry?.cost_micros || 0;
-        const parentAdGroupRn =
-          entry?.adGroupRn ||
-          beforeRecords.get(meta.targetRn)?.ad_group ||
-          parseParentFromComposite(meta.targetRn, 'adGroupAds', 'adGroups');
-        const parentCampaignRn = entry?.campaignRn || (parentAdGroupRn ? beforeRecords.get(parentAdGroupRn)?.campaign : null) || null;
-        out.trailing_30d_spend = adGroupAdSpendOk
-          ? makeAvailableSpend(micros, 'ad_group_ad', meta.targetRn, 'ad_group_ad', {
-              coverage: {
-                level: 'ad_group_leaf',
-                leafKind: 'ad_group_ad',
-                rn: meta.targetRn,
-                parentCampaignRn,
-                parentAdGroupRn,
-                costMicros: micros,
-              },
-            })
-          : makeUnavailableSpend();
-        break;
-      }
-
       case 'ad': {
-        const entry = adSpendByRn.get(meta.targetRn);
+        const entry = adSpendByRn?.get(rn);
         const micros = entry?.cost_micros || 0;
-        out.trailing_30d_spend = adSpendOk
-          ? makeAvailableSpend(micros, 'ad', meta.targetRn, 'ad', {
+        out.trailing_30d_spend = adSpendByRn
+          ? makeAvailableSpend(micros, 'ad', rn, 'ad', {
               coverage: {
-                level: 'ad',
-                rn: meta.targetRn,
+                level: 'ad', rn, costMicros: micros,
                 parentCampaignRns: entry?.campaignRns || new Set(),
                 parentAdGroupRns: entry?.adGroupRns || new Set(),
-                costMicros: micros,
               },
             })
           : makeUnavailableSpend();
         break;
       }
-
-      case 'keyword_criterion': {
-        const entry = keywordSpendByRn.get(meta.targetRn);
-        const micros = entry?.cost_micros || 0;
-        const parentAdGroupRn =
-          entry?.adGroupRn ||
-          beforeRecords.get(meta.targetRn)?.ad_group ||
-          parseParentFromComposite(meta.targetRn, 'adGroupCriteria', 'adGroups');
-        const parentCampaignRn = entry?.campaignRn || (parentAdGroupRn ? beforeRecords.get(parentAdGroupRn)?.campaign : null) || null;
-        out.trailing_30d_spend = keywordSpendOk
-          ? makeAvailableSpend(micros, 'ad_group_criterion', meta.targetRn, 'ad_group_criterion', {
-              name: entry?.name || '',
-              coverage: {
-                level: 'ad_group_leaf',
-                leafKind: 'keyword_criterion',
-                rn: meta.targetRn,
-                parentCampaignRn,
-                parentAdGroupRn,
-                costMicros: micros,
-              },
-            })
-          : makeUnavailableSpend();
-        break;
-      }
-
+      case 'ad_group_ad':
+      case 'keyword_criterion':
       case 'listing_group_criterion': {
-        const entry = listingGroupSpendByRn.get(meta.targetRn);
-        const beforeLg = beforeRecords.get(meta.targetRn)?.listing_group;
+        const isAd = meta.kind === 'ad_group_ad';
+        const isListing = meta.kind === 'listing_group_criterion';
+        const costs = isAd ? adGroupAdSpendByRn : (isListing ? listingGroupSpendByRn : keywordSpendByRn);
+        const entry = costs?.get(rn);
         const micros = entry?.cost_micros || 0;
-        const parentAdGroupRn =
-          entry?.adGroupRn ||
-          beforeRecords.get(meta.targetRn)?.ad_group ||
-          parseParentFromComposite(meta.targetRn, 'adGroupCriteria', 'adGroups');
-        const parentCampaignRn = entry?.campaignRn || (parentAdGroupRn ? beforeRecords.get(parentAdGroupRn)?.campaign : null) || null;
-        const rawBeforeLgType = beforeLg?.type;
-        const listingGroupType =
-          entry?.listingGroupType ||
-          (rawBeforeLgType !== undefined && rawBeforeLgType !== null
-            ? normalizeStatus(rawBeforeLgType, 'ListingGroupType')
-            : 'UNKNOWN');
-        const parentCriterionRn = entry?.parentCriterionRn || beforeLg?.parent_ad_group_criterion || null;
-        out.trailing_30d_spend = listingGroupSpendOk
-          ? makeAvailableSpend(micros, 'ad_group_criterion', meta.targetRn, 'ad_group_criterion', {
-              coverage: {
-                level: 'ad_group_leaf',
-                leafKind: 'listing_group_criterion',
-                rn: meta.targetRn,
-                parentCampaignRn,
-                parentAdGroupRn,
-                listingGroupType,
-                parentCriterionRn,
-                costMicros: micros,
-              },
-            })
-          : makeUnavailableSpend();
-        break;
-      }
-
-      case 'asset_group': {
-        const entry = assetGroupSpendByRn.get(meta.targetRn);
-        const micros = entry?.cost_micros || 0;
-        const parentCampaignRn = entry?.campaignRn || beforeRecords.get(meta.targetRn)?.campaign || null;
-        out.trailing_30d_spend = assetGroupSpendOk
-          ? makeAvailableSpend(micros, 'asset_group', meta.targetRn, 'asset_group', {
-              name: entry?.name || beforeRecords.get(meta.targetRn)?.name || '',
-              coverage: { level: 'asset_group', rn: meta.targetRn, parentCampaignRn, costMicros: micros },
+        const parentAdGroupRn = entry?.adGroupRn || before?.ad_group ||
+          parseParentFromComposite(rn, isAd ? 'adGroupAds' : 'adGroupCriteria', 'adGroups');
+        const coverage = {
+          level: 'ad_group_leaf', leafKind: meta.kind, rn, parentAdGroupRn, costMicros: micros,
+          parentCampaignRn: entry?.campaignRn || beforeRecords.get(parentAdGroupRn)?.campaign || null,
+        };
+        if (isListing) {
+          const listing = before?.listing_group;
+          coverage.listingGroupType = entry?.listingGroupType || normalizeStatus(listing?.type, 'ListingGroupType');
+          coverage.parentCriterionRn = entry?.parentCriterionRn || listing?.parent_ad_group_criterion || null;
+        }
+        const entity = isAd ? 'ad_group_ad' : 'ad_group_criterion';
+        out.trailing_30d_spend = costs
+          ? makeAvailableSpend(micros, entity, rn, entity, {
+              name: meta.kind === 'keyword_criterion' ? entry?.name : '', coverage,
             })
           : makeUnavailableSpend();
         break;
@@ -1624,7 +1070,7 @@ export async function buildImpactLookups(
     return out;
   });
 
-  // 6. Cap per-entity spend detail and aggregate non-overlapping union total
+  // Cap per-entity spend detail and aggregate non-overlapping union total
   const sortedEntities = [...summaryEntities.values()].sort((a, b) => b.cost_micros - a.cost_micros);
   const detailedEntities = sortedEntities.slice(0, maxSpendEntitiesDetail);
   const remainderEntities = sortedEntities.slice(maxSpendEntitiesDetail);

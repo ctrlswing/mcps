@@ -1,5 +1,4 @@
-let SdkMcpError = null;
-let SdkErrorCode = null;
+import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
 
 export function redactSecrets(text) {
   let message = String(text || 'Unknown error');
@@ -9,14 +8,6 @@ export function redactSecrets(text) {
   return message
     .replace(/\bBearer\s+[^\s,"']+/gi, 'Bearer [REDACTED]')
     .replace(/((?:refresh_token|access_token|client_secret|DeveloperToken|AuthenticationToken)["']?\s*[:=]\s*["']?)[^\s,"'&}]+/gi, '$1[REDACTED]');
-}
-
-try {
-  const sdkTypes = await import('@modelcontextprotocol/sdk/types.js');
-  SdkMcpError = sdkTypes.McpError;
-  SdkErrorCode = sdkTypes.ErrorCode;
-} catch {
-  // SDK may be absent in minimal test environments.
 }
 
 export function formatSuccess({ summary, data, metadata = {} }) {
@@ -32,19 +23,9 @@ export function formatSuccess({ summary, data, metadata = {} }) {
           warnings: [],
           ...metadata
         }
-      }, null, 2)
+      })
     }]
   };
-}
-
-function createMcpStyleError(code, message) {
-  if (SdkMcpError && SdkErrorCode && SdkErrorCode[code]) {
-    return new SdkMcpError(SdkErrorCode[code], message);
-  }
-
-  const error = new Error(message);
-  error.code = code;
-  return error;
 }
 
 export function formatError(error) {
@@ -56,8 +37,8 @@ export function formatError(error) {
     || message.includes('Unauthorized')
     || message.includes('access_token')
   ) {
-    throw createMcpStyleError('InvalidParams', message);
+    throw new McpError(ErrorCode.InvalidParams, message);
   }
 
-  throw createMcpStyleError('InternalError', message);
+  throw new McpError(ErrorCode.InternalError, message);
 }

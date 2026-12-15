@@ -23,7 +23,8 @@ const REPORT_TYPE_MAP = {
   asset_group: 'AssetGroupPerformanceReportRequest'
 };
 
-const AGGREGATION_OPTIONS = ['Summary', 'Daily', 'Weekly', 'Monthly', 'Hourly'];
+export const REPORT_TYPES = Object.keys(REPORT_TYPE_MAP);
+export const AGGREGATION_OPTIONS = ['Summary', 'Daily', 'Weekly', 'Monthly', 'Hourly'];
 
 const DEFAULT_COLUMNS = {
   campaign: [
@@ -105,7 +106,7 @@ const DEFAULT_COLUMNS = {
 
 function buildReportRequest(params, accountId) {
   validateRequired(params, ['report_type']);
-  validateEnum(params.report_type, Object.keys(REPORT_TYPE_MAP), 'report_type');
+  validateEnum(params.report_type, REPORT_TYPES, 'report_type');
 
   const dateRange = validateDateRange(params.date_range || 'LastSevenDays');
   const aggregation = params.aggregation || 'Daily';
@@ -246,38 +247,22 @@ export async function report(params = {}, dependencies = {}) {
       { sleepFn, pollIntervalMs, timeoutMs }
     );
 
-    if (!downloadUrl) {
-      return formatSuccess({
-        summary: `Report completed but returned no data for the given parameters`,
-        data: [],
-        metadata: {
-          reportType: params.report_type,
-          reportRequestId,
-          accountId,
-          customerId,
-          rowCount: 0,
-          aggregation: reportRequest.ReportRequest.Aggregation,
-          limit,
-          truncated: false
-        }
-      });
-    }
-
-    const zipBuffer = await downloadReport(downloadUrl);
-    const csv = extractCsvFromZip(zipBuffer);
-    const rows = parseCsv(csv, { limit: limit + 1 });
+    const rows = downloadUrl
+      ? parseCsv(extractCsvFromZip(await downloadReport(downloadUrl)), { limit: limit + 1 })
+      : [];
     const truncated = rows.length > limit;
     if (truncated) rows.pop();
 
     return formatSuccess({
-      summary: `Generated ${params.report_type} report with ${rows.length} rows${truncated ? ' (truncated)' : ''}`,
+      summary: downloadUrl
+        ? `Generated ${params.report_type} report with ${rows.length} rows${truncated ? ' (truncated)' : ''}`
+        : 'Report completed but returned no data for the given parameters',
       data: rows,
       metadata: {
         reportType: params.report_type,
         reportRequestId,
         accountId,
         customerId,
-        rowCount: rows.length,
         aggregation: reportRequest.ReportRequest.Aggregation,
         limit,
         truncated,

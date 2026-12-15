@@ -55,76 +55,19 @@ async function parseResponse(response) {
   }
 }
 
-function extractErrorCode(payload) {
-  if (!payload || typeof payload !== 'object') {
-    return null;
-  }
-
-  const firstBatchError = payload?.Errors?.[0] || payload?.OperationErrors?.[0] || payload?.BatchErrors?.[0];
-  if (firstBatchError?.Code) {
-    return Number(firstBatchError.Code);
-  }
-
-  return null;
-}
-
-function extractErrorMessage(payload) {
-  if (!payload || typeof payload !== 'object') {
-    return String(payload || 'Unknown Bing Ads API error');
-  }
-
-  const firstBatchError = payload?.Errors?.[0] || payload?.OperationErrors?.[0] || payload?.BatchErrors?.[0];
-  if (firstBatchError?.Message) {
-    return firstBatchError.Message;
-  }
-
-  return payload?.error?.message || payload?.message || 'Unknown Bing Ads API error';
-}
-
 export function sleep(ms) {
   return new Promise((resolve) => {
     setTimeout(resolve, ms);
   });
 }
 
-export async function bingRequest(
-  url,
-  body,
-  {
-    method = 'POST',
-    accountId,
-    customerId,
-    includeContextHeaders = true,
-    retryUnauthorized = true,
-    retryThrottled = true
-  } = {}
-) {
-  return executeRequest(url, body, {
-    method,
-    accountId,
-    customerId,
-    includeContextHeaders,
-    retryUnauthorized,
-    retryThrottled,
-    tokenHeader: 'Authorization'
-  });
+export function bingRequest(url, body, options = {}) {
+  return executeRequest(url, body, { ...options, tokenHeader: 'Authorization' });
 }
 
-export async function contentRequest(
-  url,
-  body,
-  {
-    method = 'GET',
-    retryUnauthorized = true,
-    retryThrottled = true
-  } = {}
-) {
+export function contentRequest(url, body, options = {}) {
   return executeRequest(url, body, {
-    method,
-    includeContextHeaders: false,
-    retryUnauthorized,
-    retryThrottled,
-    tokenHeader: 'AuthenticationToken'
+    method: 'GET', ...options, includeContextHeaders: false, tokenHeader: 'AuthenticationToken'
   });
 }
 
@@ -141,62 +84,34 @@ async function executeRequest(
     tokenHeader = 'Authorization'
   } = {}
 ) {
-  const token = await getAccessToken();
-  const headers = buildHeaders({
-    token,
-    accountId,
-    customerId,
-    includeContextHeaders,
-    tokenHeader
-  });
+  const data = body == null || typeof body === 'string' ? body ?? undefined : JSON.stringify(body);
+  for (;;) {
+    const token = await getAccessToken();
+    const headers = buildHeaders({ token, accountId, customerId, includeContextHeaders, tokenHeader });
+    const options = { method, headers, redirect: 'error', signal: AbortSignal.timeout(60_000) };
+    if (data !== undefined) options.body = data;
+    const response = await fetch(url, options);
+    let payload;
+    try { payload = await parseResponse(response); }
+    catch { throw new Error(`Invalid Bing Ads API response (${response.status})`); }
 
-  const requestOptions = {
-    method,
-    headers,
-    redirect: 'error',
-    signal: AbortSignal.timeout(60_000)
-  };
+    const error = payload?.Errors?.[0] || payload?.OperationErrors?.[0] || payload?.BatchErrors?.[0];
+    if (response.ok && !payload?.Errors?.length && !payload?.OperationErrors?.length && !payload?.BatchErrors?.length) {
+      return payload;
+    }
 
-  if (body !== undefined && body !== null) {
-    requestOptions.body = typeof body === 'string' ? body : JSON.stringify(body);
+    if (response.status === 401 && retryUnauthorized) {
+      retryUnauthorized = false;
+      await refreshAccessToken();
+      continue;
+    }
+    if (Number(error?.Code) === 117 && retryThrottled) {
+      retryThrottled = false;
+      await sleep(60_000);
+      continue;
+    }
+    const message = error?.Message || payload?.error?.message || payload?.message
+      || (typeof payload === 'string' && payload) || 'Unknown Bing Ads API error';
+    throw new Error(`Bing Ads API request failed (${response.status}): ${message}`);
   }
-
-  const response = await fetch(url, requestOptions);
-  let payload;
-  try { payload = await parseResponse(response); }
-  catch { throw new Error(`Invalid Bing Ads API response (${response.status})`); }
-
-  if (response.ok && !payload?.Errors?.length && !payload?.OperationErrors?.length && !payload?.BatchErrors?.length) {
-    return payload;
-  }
-
-  if (response.status === 401 && retryUnauthorized) {
-    await refreshAccessToken();
-    return executeRequest(url, body, {
-      method,
-      accountId,
-      customerId,
-      includeContextHeaders,
-      retryUnauthorized: false,
-      retryThrottled,
-      tokenHeader
-    });
-  }
-
-  const errorCode = extractErrorCode(payload);
-  if (errorCode === 117 && retryThrottled) {
-    await sleep(60_000);
-    return executeRequest(url, body, {
-      method,
-      accountId,
-      customerId,
-      includeContextHeaders,
-      retryUnauthorized,
-      retryThrottled: false,
-      tokenHeader
-    });
-  }
-
-  const errorMessage = extractErrorMessage(payload);
-  throw new Error(`Bing Ads API request failed (${response.status}): ${errorMessage}`);
 }

@@ -238,367 +238,154 @@ function getNestedValueByPath(obj, dottedPath) {
   return cursor;
 }
 
-/**
- * Flatten a nested result row into a flat object without mutating or duplicating values.
- * Converts nested structures like { campaign: { id: '123' } } to { 'campaign.id': '123' }.
- * Preserves Google Ads API raw numeric/micros values while restoring enum names (strings)
- * from numeric enum codes produced by google-ads-api's parser.
- *
- * @param {Object} row - Query result row
- * @param {string} [prefix=''] - Key prefix for nested objects
- * @param {{ rootRow?: Object, shadowCache?: Map<string, Object|null> }} [_ctx] - Internal recursion context
- * @returns {Object} Flattened row
- */
-export function flattenRow(row, prefix = '', _ctx = null) {
-  const ctx = _ctx || { rootRow: row, shadowCache: new Map() };
+/** Keep raw micros and IDs. Only construct a protobuf shadow for repeated messages. */
+export function flattenRow(row, prefix = '') {
   const result = {};
-
-  for (const [key, value] of Object.entries(row)) {
-    const newKey = prefix ? `${prefix}.${key}` : key;
-
-    if (value === null || value === undefined) {
-      result[newKey] = null;
-    } else if (typeof value === 'object' && !Array.isArray(value)) {
-      Object.assign(result, flattenRow(value, newKey, ctx));
-    } else if (Array.isArray(value)) {
-      if (value.some(item => item && typeof item === 'object' && !Array.isArray(item))) {
-        const rootKey = newKey.split('.')[0];
-        if (!ctx.shadowCache.has(rootKey)) {
+  let shadows;
+  function visit(record, parent) {
+    for (const [key, value] of Object.entries(record)) {
+      const field = parent ? `${parent}.${key}` : key;
+      if (value == null) {
+        result[field] = null;
+      } else if (typeof value === 'object' && !Array.isArray(value)) {
+        visit(value, field);
+      } else if (Array.isArray(value) && value.some(item => item && typeof item === 'object' && !Array.isArray(item))) {
+        const root = field.split('.')[0];
+        shadows ??= new Map();
+        if (!shadows.has(root)) {
           try {
-            const msg = services.GoogleAdsRow.fromObject({ [rootKey]: ctx.rootRow[rootKey] });
-            const obj = services.GoogleAdsRow.toObject(msg, { enums: String });
-            ctx.shadowCache.set(rootKey, obj);
+            const msg = services.GoogleAdsRow.fromObject({ [root]: row[root] });
+            shadows.set(root, services.GoogleAdsRow.toObject(msg, { enums: String }));
           } catch {
-            ctx.shadowCache.set(rootKey, null);
+            shadows.set(root, null);
           }
         }
-        const shadowRoot = ctx.shadowCache.get(rootKey);
-        const shadowVal = shadowRoot ? getNestedValueByPath(shadowRoot, newKey) : undefined;
-        result[newKey] = shadowVal !== undefined ? mergeShadowEnums(value, shadowVal) : value;
+        result[field] = mergeShadowEnums(value, getNestedValueByPath(shadows.get(root), field));
       } else {
-        result[newKey] = decodeEnumFieldValue(newKey, value);
+        result[field] = decodeEnumFieldValue(field, value);
       }
-    } else {
-      result[newKey] = decodeEnumFieldValue(newKey, value);
     }
   }
-
+  visit(row, prefix);
   return result;
 }
 
-/**
- * Fit flattened rows strictly within a serialized response byte budget on row boundaries.
- * Enforces the budget on row 0 as well so a single oversized row never silently exceeds
- * maxBytes or reports query_truncated=false.
- *
- * @param {Array<Object>} flattenedRows
- * @param {number} maxBytes
- * @param {number} envelopeOverheadBytes
- * @returns {{ rows: Array<Object>, truncatedByBytes: boolean, firstRowBytes: number | null }}
- */
-function capRowsToByteBudget(flattenedRows, maxBytes, envelopeOverheadBytes) {
-  const rows = [];
-  let usedBytes = envelopeOverheadBytes;
-  let truncatedByBytes = false;
-  let firstRowBytes = null;
-
-  for (let i = 0; i < flattenedRows.length; i++) {
-    const rawRowBytes = Buffer.byteLength(JSON.stringify(flattenedRows[i]), 'utf8');
-    if (i === 0) {
-      firstRowBytes = rawRowBytes;
-    }
-    const rowBytes = rawRowBytes + (rows.length > 0 ? 1 : 0);
-    if (usedBytes + rowBytes > maxBytes) {
-      truncatedByBytes = true;
-      break;
-    }
-    rows.push(flattenedRows[i]);
-    usedBytes += rowBytes;
+/** Execute a SELECT once. Batch consumers use the flat rows without the chat envelope. */
+export async function queryRows(params = {}, deps = {}) {
+  if (!params.query || typeof params.query !== 'string') {
+    throw new Error('query parameter is required and must be a string');
+  }
+  const query = params.query.trim();
+  if (!query) throw new Error('query cannot be empty');
+  if (!/^SELECT\b/i.test(query)) {
+    throw new Error('Query must start with SELECT. This tool only supports read operations.');
   }
 
-  return { rows, truncatedByBytes, firstRowBytes };
+  const customerId = getCustomerId(params);
+  const { finalQuery, effectiveLimit, fetchLimit } = prepareGaqlQuery(query, params.limit);
+  const start = Date.now();
+  const { result, resolution } = await withResolvedCustomer(
+    { customerId, explicitLoginCustomerId: params.login_customer_id, credentials: deps.credentials },
+    customer => customer.query(finalQuery),
+    deps
+  );
+  const executionTime = Date.now() - start;
+  // At the hard API ceiling there is no room for a probe row.
+  const truncated = fetchLimit > effectiveLimit ? result.length > effectiveLimit : result.length >= effectiveLimit;
+  return {
+    rows: result.slice(0, effectiveLimit).map(row => flattenRow(row)),
+    truncated, customerId, resolution, effectiveLimit, executionTime,
+    queryPreview: finalQuery.length > 200 ? finalQuery.slice(0, 200) + '...' : finalQuery,
+  };
 }
 
-/**
- * Execute raw GAQL SELECT queries.
- *
- * @param {Object} params
- * @param {string} [params.customer_id] - Google Ads account ID
- * @param {string} [params.login_customer_id] - Optional MCC login customer ID
- * @param {string} params.query - GAQL query string (SELECT only)
- * @param {number} [params.limit=100] - Maximum rows to return (max: 10000)
- * @param {Object} [_deps] - Optional dependency overrides for testing
- * @returns {Promise<Object>} MCP response with query results
- */
-export async function runGaqlQuery(params = {}, _deps = {}) {
-  try {
-    if (!params.query || typeof params.query !== 'string') {
-      throw new Error('query parameter is required and must be a string');
+// The byte count includes its own decimal digits. Only the digit count can
+// change on the next pass, including at boundaries such as 9999 -> 10000.
+function measureEnvelope(summary, fields, metadata, rowBytes = 0) {
+  const response = formatSuccess({ summary, data: { fields, rows: [] }, metadata: { ...metadata, response_bytes: 0 } });
+  const base = Buffer.byteLength(response.content[0].text) - 1 + rowBytes; // Exclude the placeholder 0.
+  let bytes = base;
+  while (bytes !== base + String(bytes).length) bytes = base + String(bytes).length;
+  return { ...metadata, response_bytes: bytes };
+}
+
+function formatQueryResult(result, maxBytes) {
+  const { rows, truncated, customerId, resolution, effectiveLimit, executionTime, queryPreview } = result;
+  const keys = new Set();
+  for (const row of rows) for (const key of Object.keys(row)) keys.add(key);
+  const fields = [...keys];
+  const common = {
+    customer_id: customerId,
+    login_customer_id: resolution.loginCustomerId,
+    login_customer_source: resolution.source,
+    rows_fetched: rows.length,
+    field_count: fields.length,
+    execution_time_ms: executionTime,
+    limit_applied: effectiveLimit,
+    max_response_bytes: maxBytes,
+  };
+
+  // Bound the table itself first. Don't build or serialize the rest of a wide result.
+  const table = [];
+  const sizes = [];
+  let used = 0;
+  let firstRowBytes;
+  for (const record of rows) {
+    const row = fields.map(key => Object.hasOwn(record, key) ? record[key] : null);
+    const bytes = Buffer.byteLength(JSON.stringify(row));
+    firstRowBytes ??= bytes;
+    const size = bytes + (table.length ? 1 : 0);
+    if (used + size > maxBytes) break;
+    table.push(row);
+    sizes.push(size);
+    used += size;
+  }
+
+  // Fit whole rows against the actual envelope, including any truncation warning.
+  for (;;) {
+    const count = table.length;
+    const capped = count < rows.length;
+    const noRoom = capped && !count;
+    const summary = capped
+      ? `Query returned ${count} of ${rows.length} fetched rows (truncated at ${maxBytes} byte cap) in ${executionTime}ms`
+      : `Query returned ${count} row${count === 1 ? '' : 's'} in ${executionTime}ms`;
+    const warning = noRoom
+      ? `Row 1 (${firstRowBytes} bytes) and the response metadata exceed the ${maxBytes} byte cap. Narrow SELECT fields or raise GOOGLE_ADS_MCP_MAX_QUERY_BYTES.`
+      : `Response truncated at ${maxBytes} byte cap (returning ${count} of ${rows.length} fetched rows). Narrow SELECT fields, add WHERE filters, or reduce LIMIT.`;
+    const metadata = measureEnvelope(summary, fields, {
+      ...common,
+      row_count: count,
+      query_preview: queryPreview,
+      query_truncated: truncated || capped,
+      truncation_reason: capped ? 'byte_limit' : (truncated ? 'row_limit' : null),
+      ...(noRoom ? { first_row_bytes: firstRowBytes } : {}),
+      warnings: capped ? [warning] : [],
+    }, used);
+    if (metadata.response_bytes <= maxBytes) {
+      return formatSuccess({ summary, data: { fields, rows: table }, metadata });
     }
-
-    const query = params.query.trim();
-    if (!query) {
-      throw new Error('query cannot be empty');
-    }
-
-    if (!/^SELECT\b/i.test(query)) {
-      throw new Error(
-        'Query must start with SELECT. This tool only supports read operations.'
-      );
-    }
-
-    const customerId = getCustomerId(params);
-    const maxResponseBytes = getMaxQueryBytes(_deps.maxResponseBytes);
-    const { finalQuery, effectiveLimit, fetchLimit } = prepareGaqlQuery(
-      query,
-      params.limit,
-      MAX_QUERY_LIMIT
-    );
-
-    const startTime = Date.now();
-    const { result: rawResults, resolution } = await withResolvedCustomer(
-      {
-        customerId,
-        explicitLoginCustomerId: params.login_customer_id,
-        credentials: _deps.credentials,
-      },
-      (customer) => customer.query(finalQuery),
-      _deps
-    );
-    const executionTime = Date.now() - startTime;
-
-    const probeEnabled = fetchLimit > effectiveLimit;
-    const truncatedByRowLimit = probeEnabled
-      ? rawResults.length > effectiveLimit
-      : rawResults.length >= effectiveLimit;
-
-    const trimmedResults = rawResults.length > effectiveLimit
-      ? rawResults.slice(0, effectiveLimit)
-      : rawResults;
-
-    const rowsFetched = trimmedResults.length;
-    const flattenedRows = trimmedResults.map(row => flattenRow(row));
-    const fieldSet = new Set();
-    for (const row of flattenedRows) {
-      for (const key of Object.keys(row)) {
-        fieldSet.add(key);
-      }
-    }
-    const fields = [...fieldSet];
-    const tabularRows = flattenedRows.map(row =>
-      fields.map(field => (Object.prototype.hasOwnProperty.call(row, field) ? row[field] : null))
-    );
-
-    const queryPreview = finalQuery.length > 200
-      ? finalQuery.substring(0, 200) + '...'
-      : finalQuery;
-
-    const measureTwoPass = (builder) => {
-      let resp = builder(0);
-      let measured = Buffer.byteLength(resp.content[0].text, 'utf8');
-      resp = builder(measured);
-      const finalMeasured = Buffer.byteLength(resp.content[0].text, 'utf8');
-      if (finalMeasured !== measured) {
-        resp = builder(finalMeasured);
-      }
-      return {
-        response: resp,
-        bytes: Buffer.byteLength(resp.content[0].text, 'utf8'),
-      };
-    };
-
-    const buildEnvelopeExceededResponse = (envelopeBytes) => {
-      const compactSummary =
-        `Query fetched ${rowsFetched} row${rowsFetched !== 1 ? 's' : ''}, ` +
-        `but response envelope (${envelopeBytes} bytes for ${fields.length} field${fields.length !== 1 ? 's' : ''}) ` +
-        `exceeded the ${maxResponseBytes}-byte cap (0 rows returned) in ${executionTime}ms`;
-      const compactWarning =
-        `Response envelope alone (${envelopeBytes} bytes for ${fields.length} field${fields.length !== 1 ? 's' : ''}) ` +
-        `exceeded the ${maxResponseBytes}-byte cap (0 of ${rowsFetched} fetched rows returned). ` +
-        `Select fewer fields or raise GOOGLE_ADS_MCP_MAX_QUERY_BYTES.`;
-
-      const buildCompact = (responseBytes, includeWarning = true) => formatSuccess({
-        summary: includeWarning
-          ? compactSummary
-          : `Envelope (${envelopeBytes}B) exceeded ${maxResponseBytes}B cap`,
-        data: {
-          fields: [],
-          rows: [],
-        },
-        metadata: {
-          customer_id: customerId,
-          login_customer_id: resolution.loginCustomerId,
-          login_customer_source: resolution.source,
-          row_count: 0,
-          rows_fetched: rowsFetched,
-          field_count: fields.length,
-          fields_omitted: true,
-          execution_time_ms: executionTime,
-          limit_applied: effectiveLimit,
-          query_truncated: true,
-          truncation_reason: 'byte_limit',
-          envelope_bytes: envelopeBytes,
-          response_bytes: responseBytes,
-          max_response_bytes: maxResponseBytes,
-          warnings: includeWarning ? [compactWarning] : [],
-        },
+    if (!count) {
+      // Even the empty table does not fit. Omit the field names and query preview.
+      const summary = `The response envelope (${metadata.response_bytes} bytes) exceeded the ${maxBytes} byte cap.`;
+      const compact = measureEnvelope(summary, [], {
+        ...common, row_count: 0, fields_omitted: true, envelope_bytes: metadata.response_bytes,
+        query_truncated: true, truncation_reason: 'byte_limit',
+        warnings: ['Select fewer fields or raise GOOGLE_ADS_MCP_MAX_QUERY_BYTES.'],
       });
-
-      const primary = measureTwoPass((b) => buildCompact(b, true));
-      if (primary.bytes <= maxResponseBytes) {
-        return primary.response;
-      }
-      return measureTwoPass((b) => buildCompact(b, false)).response;
-    };
-
-    // Measure realistic worst-case JSON envelope overhead for returning >=1 rows
-    const sampleRowEnvelope = formatSuccess({
-      summary: `Query returned ${rowsFetched} of ${rowsFetched} fetched rows (truncated at ${maxResponseBytes} byte cap) in ${executionTime}ms`,
-      data: { fields, rows: [] },
-      metadata: {
-        customer_id: customerId,
-        login_customer_id: resolution.loginCustomerId,
-        login_customer_source: resolution.source,
-        row_count: rowsFetched,
-        rows_fetched: rowsFetched,
-        field_count: fields.length,
-        execution_time_ms: executionTime,
-        limit_applied: effectiveLimit,
-        query_truncated: true,
-        truncation_reason: 'byte_limit',
-        response_bytes: maxResponseBytes,
-        max_response_bytes: maxResponseBytes,
-        query_preview: queryPreview,
-        warnings: [
-          `Response truncated at ${maxResponseBytes} byte cap (returning ${rowsFetched} of ${rowsFetched} fetched rows). Narrow SELECT fields, add WHERE filters, or reduce LIMIT.`
-        ],
-      },
-    });
-    const rowEnvelopeOverheadBytes = Buffer.byteLength(sampleRowEnvelope.content[0].text, 'utf8');
-
-    // Measure base empty envelope (without truncation warning) for accurate envelope diagnostics
-    const emptyBaseEnvelope = formatSuccess({
-      summary: `Query returned 0 rows in ${executionTime}ms`,
-      data: { fields, rows: [] },
-      metadata: {
-        customer_id: customerId,
-        login_customer_id: resolution.loginCustomerId,
-        login_customer_source: resolution.source,
-        row_count: 0,
-        rows_fetched: rowsFetched,
-        field_count: fields.length,
-        execution_time_ms: executionTime,
-        limit_applied: effectiveLimit,
-        query_truncated: false,
-        truncation_reason: null,
-        response_bytes: maxResponseBytes,
-        max_response_bytes: maxResponseBytes,
-        query_preview: queryPreview,
-        warnings: [],
-      },
-    });
-    const emptyBaseEnvelopeBytes = Buffer.byteLength(emptyBaseEnvelope.content[0].text, 'utf8');
-
-    // Fast path: if all fetched rows fit with no byte-truncation warning needed, return them directly.
-    const allRowsBytes = tabularRows.reduce(
-      (sum, row, idx) => sum + Buffer.byteLength(JSON.stringify(row), 'utf8') + (idx > 0 ? 1 : 0),
-      0
-    );
-    if (emptyBaseEnvelopeBytes + allRowsBytes <= maxResponseBytes) {
-      const untruncatedSummary = `Query returned ${rowsFetched} row${rowsFetched !== 1 ? 's' : ''} in ${executionTime}ms`;
-      const untruncated = measureTwoPass((responseBytes) => formatSuccess({
-        summary: untruncatedSummary,
-        data: { fields, rows: tabularRows },
-        metadata: {
-          customer_id: customerId,
-          login_customer_id: resolution.loginCustomerId,
-          login_customer_source: resolution.source,
-          row_count: rowsFetched,
-          rows_fetched: rowsFetched,
-          field_count: fields.length,
-          execution_time_ms: executionTime,
-          limit_applied: effectiveLimit,
-          query_truncated: truncatedByRowLimit,
-          truncation_reason: truncatedByRowLimit ? 'row_limit' : null,
-          response_bytes: responseBytes,
-          max_response_bytes: maxResponseBytes,
-          query_preview: queryPreview,
-          warnings: [],
-        },
-      }));
-      if (untruncated.bytes <= maxResponseBytes) {
-        return untruncated.response;
-      }
+      return formatSuccess({ summary, data: { fields: [], rows: [] }, metadata: compact });
     }
-
-    if (emptyBaseEnvelopeBytes > maxResponseBytes || rowEnvelopeOverheadBytes > maxResponseBytes) {
-      return buildEnvelopeExceededResponse(Math.max(emptyBaseEnvelopeBytes, rowEnvelopeOverheadBytes));
+    const available = maxBytes - (metadata.response_bytes - used);
+    while (table.length && used > available) {
+      used -= sizes.pop();
+      table.pop();
     }
+  }
+}
 
-    const { rows: data, truncatedByBytes, firstRowBytes } = capRowsToByteBudget(
-      tabularRows,
-      maxResponseBytes,
-      rowEnvelopeOverheadBytes
-    );
-
-    const rowCount = data.length;
-    const zeroRowsFit = truncatedByBytes && rowCount === 0 && rowsFetched > 0;
-    const queryTruncated = truncatedByRowLimit || truncatedByBytes;
-    const truncationReason = truncatedByBytes
-      ? 'byte_limit'
-      : (truncatedByRowLimit ? 'row_limit' : null);
-
-    const warnings = [];
-    if (zeroRowsFit) {
-      warnings.push(
-        `Row 1 alone is ${firstRowBytes} bytes, exceeding the ${maxResponseBytes}-byte response cap ` +
-        `(0 of ${rowsFetched} fetched rows returned). Narrow SELECT fields (omit large text/JSON columns) ` +
-        `or raise GOOGLE_ADS_MCP_MAX_QUERY_BYTES.`
-      );
-    } else if (truncatedByBytes) {
-      warnings.push(
-        `Response truncated at ${maxResponseBytes} byte cap (returning ${rowCount} of ${rowsFetched} fetched rows). Narrow SELECT fields, add WHERE filters, or reduce LIMIT.`
-      );
-    }
-
-    const summary = zeroRowsFit
-      ? `Query fetched ${rowsFetched} row${rowsFetched !== 1 ? 's' : ''}, but row 1 (${firstRowBytes} bytes) exceeded the ${maxResponseBytes}-byte response cap (0 rows returned) in ${executionTime}ms`
-      : truncatedByBytes
-        ? `Query returned ${rowCount} of ${rowsFetched} fetched rows (truncated at ${maxResponseBytes} byte cap) in ${executionTime}ms`
-        : `Query returned ${rowCount} row${rowCount !== 1 ? 's' : ''} in ${executionTime}ms`;
-
-    const buildResponse = (responseBytes) => formatSuccess({
-      summary,
-      data: {
-        fields,
-        rows: data,
-      },
-      metadata: {
-        customer_id: customerId,
-        login_customer_id: resolution.loginCustomerId,
-        login_customer_source: resolution.source,
-        row_count: rowCount,
-        rows_fetched: rowsFetched,
-        field_count: fields.length,
-        execution_time_ms: executionTime,
-        limit_applied: effectiveLimit,
-        query_truncated: queryTruncated,
-        truncation_reason: truncationReason,
-        ...(zeroRowsFit ? { first_row_bytes: firstRowBytes } : {}),
-        response_bytes: responseBytes,
-        max_response_bytes: maxResponseBytes,
-        query_preview: queryPreview,
-        warnings,
-      }
-    });
-
-    const measured = measureTwoPass(buildResponse);
-    if (measured.bytes > maxResponseBytes) {
-      // Even with 0 rows (or the zero-row diagnostic warning), the full envelope exceeded maxResponseBytes
-      return buildEnvelopeExceededResponse(Math.max(emptyBaseEnvelopeBytes, measured.bytes));
-    }
-
-    return measured.response;
+export async function runGaqlQuery(params = {}, deps = {}) {
+  try {
+    const maxBytes = getMaxQueryBytes(deps.maxResponseBytes);
+    return formatQueryResult(await queryRows(params, deps), maxBytes);
   } catch (error) {
     return formatError(error);
   }

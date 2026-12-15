@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-import { readFileSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import {
@@ -15,254 +16,125 @@ import { validateEnvironment } from './auth.js';
 import { listAccounts } from './tools/list-accounts.js';
 import { listProducts } from './tools/list-products.js';
 import { listStores } from './tools/list-stores.js';
-import { getEditorialReasons } from './tools/editorial.js';
+import { ENTITY_TYPES, getEditorialReasons } from './tools/editorial.js';
 import { mutate, MUTATE_TOOL } from './tools/mutate.js';
-import { readOnlyEnabled } from './utils/validation.js';
+import { PREDEFINED_DATE_RANGES, readOnlyEnabled } from './utils/validation.js';
 import { redactSecrets } from './utils/response-format.js';
-import { query } from './tools/query-campaigns.js';
-import { report } from './tools/report.js';
+import { ENTITY_OPTIONS, query } from './tools/query-campaigns.js';
+import { AGGREGATION_OPTIONS, REPORT_TYPES, report } from './tools/report.js';
 import { getPromptsList, renderPrompt } from './prompts/templates.js';
 import { getResourcesList, readResource } from './resources/index.js';
+
+export { queryEntities } from './tools/query-campaigns.js';
 
 const { version: SERVER_VERSION } = JSON.parse(
   readFileSync(new URL('../package.json', import.meta.url), 'utf8')
 );
 const SERVER_NAME = 'bing-ads-mcp';
 
-const TOOLS = [
-  {
-    name: 'list_accounts',
-    description: 'List all accessible Microsoft Advertising (Bing Ads) accounts. Use this first to find account IDs before running other tools.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        customer_id: {
-          type: 'string',
-          description: 'Customer (manager) ID. Uses default from BING_ADS_CUSTOMER_ID when omitted.'
-        }
+const id = { type: 'string', pattern: '^[1-9][0-9]{0,18}$' };
+const customer = { ...id, description: 'Manager ID. Defaults to BING_ADS_CUSTOMER_ID.' };
+const context = {
+  customer_id: customer,
+  account_id: { ...id, description: 'Advertising account ID. Defaults to BING_ADS_ACCOUNT_ID.' }
+};
+
+function readTool(name, description, properties, required = []) {
+  return {
+    name, description,
+    annotations: { readOnlyHint: true, destructiveHint: false },
+    inputSchema: { type: 'object', properties, required, additionalProperties: false }
+  };
+}
+
+const READ_TOOLS = [
+  readTool('list_accounts', 'Discover accessible Microsoft Advertising accounts when IDs are unknown.',
+    { customer_id: customer }),
+  readTool('list_products', 'List Merchant Center products with landing URLs, titles, prices, availability and offer IDs.', {
+    store_id: { ...id, description: 'Merchant Center store ID' },
+    max_results: { type: 'integer', minimum: 1, maximum: 250, default: 250 },
+    start_token: { type: 'string', description: 'Pagination token from a prior list_products response' }
+  }, ['store_id']),
+  readTool('list_stores', 'Find Merchant Center store IDs for list_products.', context),
+  readTool('query', 'Read account structure, statuses, budgets, bids and match types. Use report for performance metrics.', {
+    ...context,
+    entity: { type: 'string', enum: ENTITY_OPTIONS },
+    campaign_id: { ...id, description: 'Required for ad_groups' },
+    ad_group_id: { ...id, description: 'Required for keywords and ads' },
+    campaign_type: {
+      type: 'string',
+      description: 'Comma-separated types. Defaults to Search, Shopping, DynamicSearchAds, Audience and PerformanceMax. Specify Hotel or App explicitly.'
+    }
+  }, ['entity']),
+  readTool('report', 'Read performance metrics including impressions, clicks, spend and conversions as parsed CSV rows.', {
+    ...context,
+    report_type: { type: 'string', enum: REPORT_TYPES },
+    columns: { type: 'array', items: { type: 'string' }, description: 'Optional report columns' },
+    date_range: { type: 'string', enum: PREDEFINED_DATE_RANGES, default: 'LastSevenDays' },
+    aggregation: { type: 'string', enum: AGGREGATION_OPTIONS, default: 'Daily' },
+    limit: { type: 'integer', minimum: 1, default: 100, description: 'Maximum rows returned, capped at 10000' }
+  }, ['report_type']),
+  readTool('get_editorial_reasons', 'Read rejection reasons, affected countries and terms for disapproved ads or keywords.', {
+    ...context,
+    entity_type: { type: 'string', enum: ENTITY_TYPES },
+    entity_ids: {
+      type: 'array', minItems: 1, maxItems: 1000,
+      items: {
+        type: 'object', properties: { entity_id: id, ad_group_id: id },
+        required: ['entity_id', 'ad_group_id'], additionalProperties: false
       }
     }
-  },
-  {
-    name: 'list_products',
-    description: 'List Microsoft Merchant Center products from the Content API. Returns feed fields including link (landing URL), title, price, availability, and offer ID.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        store_id: {
-          type: 'string',
-          description: 'Merchant Center store ID (BMC StoreId)'
-        },
-        max_results: {
-          type: 'integer',
-          description: 'Maximum products to return per request (1-250, default: 250)',
-          default: 250
-        },
-        start_token: {
-          type: 'string',
-          description: 'Pagination token from a prior list_products response'
-        }
-      },
-      required: ['store_id']
-    }
-  },
-  {
-    name: 'list_stores',
-    description: 'List Microsoft Merchant Center stores associated with the customer account. Use this to find the store_id needed for the list_products tool.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        customer_id: {
-          type: 'string',
-          description: 'Customer (manager) ID. Uses default from BING_ADS_CUSTOMER_ID when omitted.'
-        },
-        account_id: {
-          type: 'string',
-          description: 'Account ID. Uses default from BING_ADS_ACCOUNT_ID when omitted.'
-        }
-      }
-    }
-  },
-  {
-    name: 'query',
-    description: 'Query Microsoft Advertising account structure — campaigns, ad groups, keywords, and ads. Returns configuration and settings (names, statuses, budgets, bids, match types), not performance metrics. Use the report tool for impressions, clicks, spend, and conversions.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        account_id: {
-          type: 'string',
-          description: 'Account ID (uses BING_ADS_ACCOUNT_ID when omitted)'
-        },
-        customer_id: {
-          type: 'string',
-          description: 'Customer ID (uses BING_ADS_CUSTOMER_ID when omitted)'
-        },
-        entity: {
-          type: 'string',
-          enum: ['campaigns', 'ad_groups', 'keywords', 'ads'],
-          description: 'Entity type to query'
-        },
-        campaign_id: {
-          type: 'string',
-          description: 'Campaign ID (required for ad_groups)'
-        },
-        ad_group_id: {
-          type: 'string',
-          description: 'Ad group ID (required for keywords and ads)'
-        },
-        campaign_type: {
-          type: 'string',
-          description: 'Campaign type filter. Defaults to Search, Shopping, DynamicSearchAds, Audience, and PerformanceMax when omitted. Comma-separated for multiple types (e.g. "Search", "Search,Shopping"). Pass "Hotel" or "App" explicitly if needed.'
-        }
-      },
-      required: ['entity']
-    }
-  },
-  {
-    name: 'report',
-    description: 'Pull Microsoft Advertising performance data — impressions, clicks, spend, conversions, and more. Use this for any metrics or time-series data. Returns parsed CSV rows. For account structure (campaign names, budgets, keywords), use the query tool instead.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        account_id: {
-          type: 'string',
-          description: 'Account ID (uses BING_ADS_ACCOUNT_ID when omitted)'
-        },
-        customer_id: {
-          type: 'string',
-          description: 'Customer ID (uses BING_ADS_CUSTOMER_ID when omitted)'
-        },
-        report_type: {
-          type: 'string',
-          enum: ['campaign', 'ad_group', 'keyword', 'ad', 'search_query', 'account', 'asset_group'],
-          description: 'Type of performance report'
-        },
-        columns: {
-          type: 'array',
-          items: {
-            type: 'string'
-          },
-          description: 'Optional report columns. Uses report defaults when omitted.'
-        },
-        date_range: {
-          type: 'string',
-          enum: ['Today', 'Yesterday', 'LastSevenDays', 'ThisWeek', 'LastWeek', 'Last14Days', 'Last30Days', 'LastFourWeeks', 'ThisMonth', 'LastMonth', 'LastThreeMonths', 'LastSixMonths', 'ThisYear', 'LastYear'],
-          description: 'Predefined date range',
-          default: 'LastSevenDays'
-        },
-        aggregation: {
-          type: 'string',
-          enum: ['Summary', 'Daily', 'Weekly', 'Monthly', 'Hourly'],
-          description: 'Report aggregation level',
-          default: 'Daily'
-        },
-        limit: {
-          type: 'integer',
-          description: 'Maximum number of parsed rows returned',
-          default: 100
-        }
-      },
-      required: ['report_type']
-    }
-  },
-  ...(readOnlyEnabled() ? [] : [MUTATE_TOOL]),
-  {
-    name: 'get_editorial_reasons',
-    description: 'Get editorial rejection reasons for disapproved ads or keywords. Returns specific policy violations, affected countries, and the offending terms for each entity. Use after finding entities with editorial_status "Disapproved" via the query tool.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        account_id: {
-          type: 'string',
-          description: 'Account ID (uses BING_ADS_ACCOUNT_ID when omitted)'
-        },
-        customer_id: {
-          type: 'string',
-          description: 'Customer ID (uses BING_ADS_CUSTOMER_ID when omitted)'
-        },
-        entity_type: {
-          type: 'string',
-          enum: ['Ad', 'Keyword'],
-          description: 'Type of entity to get editorial reasons for'
-        },
-        entity_ids: {
-          type: 'array',
-          items: {
-            type: 'object',
-            properties: {
-              entity_id: {
-                type: 'string',
-                description: 'The ad or keyword ID'
-              },
-              ad_group_id: {
-                type: 'string',
-                description: 'The parent ad group ID'
-              }
-            },
-            required: ['entity_id', 'ad_group_id']
-          },
-          description: 'Array of entity ID + ad group ID pairs (max 1000)'
-        }
-      },
-      required: ['entity_type', 'entity_ids']
-    }
-  }
+  }, ['entity_type', 'entity_ids'])
 ];
 
-for (const tool of TOOLS) {
-  tool.annotations ??= { readOnlyHint: true, destructiveHint: false };
+export function getTools({ readOnly = readOnlyEnabled() } = {}) {
+  return readOnly ? READ_TOOLS : [...READ_TOOLS, MUTATE_TOOL];
 }
 
-const envStatus = validateEnvironment();
-if (!envStatus.valid) {
-  console.error(`Missing required environment variables: ${envStatus.missing.join(', ')}`);
-  process.exit(1);
-}
-
-const server = new Server(
-  {
-    name: SERVER_NAME,
-    version: SERVER_VERSION
-  },
-  {
-    capabilities: {
-      tools: {},
-      prompts: {},
-      resources: {}
-    }
-  }
-);
-
-server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: TOOLS }));
-
-server.setRequestHandler(CallToolRequestSchema, async (request) => {
-  const { name, arguments: params = {} } = request.params;
-  const handlers = {
-    list_accounts: listAccounts, query, list_products: listProducts, list_stores: listStores,
-    report, mutate, get_editorial_reasons: getEditorialReasons
-  };
-  try {
-    if (!TOOLS.some(tool => tool.name === name)) throw new Error('Unknown or disabled tool');
-    return await handlers[name](params);
-  } catch (error) {
-    return { isError: true, content: [{ type: 'text', text: redactSecrets(error.message) }] };
-  }
-});
-
-server.setRequestHandler(ListPromptsRequestSchema, async () => ({ prompts: getPromptsList() }));
-server.setRequestHandler(GetPromptRequestSchema, async (request) => (
-  renderPrompt(request.params.name, request.params.arguments || {})
-));
-server.setRequestHandler(ListResourcesRequestSchema, async () => ({ resources: getResourcesList() }));
-server.setRequestHandler(ReadResourceRequestSchema, async (request) => readResource(request.params.uri));
+export const handlers = {
+  list_accounts: listAccounts, query, list_products: listProducts, list_stores: listStores,
+  report, mutate, get_editorial_reasons: getEditorialReasons
+};
 
 async function main() {
-  const transport = new StdioServerTransport();
-  await server.connect(transport);
+  const { valid, missing } = validateEnvironment();
+  if (!valid) throw new Error(`Missing required environment variables: ${missing.join(', ')}`);
+
+  const server = new Server(
+    { name: SERVER_NAME, version: SERVER_VERSION },
+    { capabilities: { tools: {}, prompts: {}, resources: {} } }
+  );
+  const tools = getTools();
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools }));
+  server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
+    try {
+      if (!tools.some(tool => tool.name === params.name)) throw new Error('Unknown or disabled tool');
+      return await handlers[params.name](params.arguments ?? {});
+    } catch (error) {
+      return { isError: true, content: [{ type: 'text', text: redactSecrets(error.message) }] };
+    }
+  });
+  server.setRequestHandler(ListPromptsRequestSchema, async () => ({ prompts: getPromptsList() }));
+  server.setRequestHandler(GetPromptRequestSchema, async ({ params }) => renderPrompt(params.name, params.arguments || {}));
+  server.setRequestHandler(ListResourcesRequestSchema, async () => ({ resources: getResourcesList() }));
+  server.setRequestHandler(ReadResourceRequestSchema, async ({ params }) => readResource(params.uri));
+  await server.connect(new StdioServerTransport());
   console.error(`${SERVER_NAME} v${SERVER_VERSION} started`);
 }
 
-main().catch((error) => {
-  console.error('Fatal error:', redactSecrets(error.message));
-  process.exit(1);
-});
+// Importing the handlers from another MCP host must never start stdio or exit.
+function isMainModule() {
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+
+if (isMainModule()) {
+  main().catch((error) => {
+    console.error('Fatal error:', redactSecrets(error.message));
+    process.exitCode = 1;
+  });
+}

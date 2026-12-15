@@ -1,6 +1,6 @@
 {
   "name": "@ctrlswing/bing-ads-mcp",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "mcpName": "io.github.ctrlswing/bing-ads-mcp",
   "description": "Microsoft Advertising (Bing Ads) MCP Server - Query campaigns, reports, and mutate entities via REST API",
   "main": "server/index.js",

@@ -35,6 +35,46 @@ function parseResult(result) {
 }
 
 mutationSuite('mutate — dry run', () => {
+  test('previews the exact requests sent across groups and preserves the original input order', async () => {
+    const params = {
+      customer_id: '666', account_id: '777',
+      operations: [
+        { entity: 'campaigns', update: { Id: 11, Status: 'Paused' } },
+        { entity: 'ads', update: { Id: 22, ad_group_id: '9', headlines: ['Test'], path_1: 'test' } },
+        { entity: 'campaigns', update: { Id: 33, DailyBudget: 5 } },
+        { entity: 'negative_keywords', remove: { entity_id: '11', entity_type: 'Campaign', Id: '44' } }
+      ]
+    };
+    const original = structuredClone(params);
+    const calls = [];
+    const request = async (url, body, { method, accountId, customerId }) => {
+      calls.push({ url, body, method, accountId, customerId });
+      return MOCK_UPDATE_RESPONSE;
+    };
+    const preview = parseResult(await mutate(params, { request }));
+    assert.equal(calls.length, 0);
+    assert.deepEqual(preview.data.map(batch => batch.indices), [[0, 2], [1], [3]]);
+    const result = parseResult(await mutate({ ...params, dry_run: false }, { request }));
+    assert.deepEqual(calls, preview.data.map(({ url, body, method }) => ({
+      url, body, method, accountId: '777', customerId: '666'
+    })));
+    assert.deepEqual(result.data.map(r => r.index), [0, 1, 2, 3]);
+    assert.equal(result.metadata.succeeded, 4);
+    assert.deepEqual(params, original);
+  });
+
+  test('reports the actual first over-limit index for repeated objects and sends no earlier group', async () => {
+    const operations = [
+      { entity: 'campaigns', update: { Id: 7, Status: 'Paused' } },
+      ...Array(51).fill({ entity: 'ads', update: { ad_group_id: '9', Id: 22, Status: 'Paused' } })
+    ];
+    const calls = [];
+    await assert.rejects(() => mutate({ operations, dry_run: false }, {
+      request: (...args) => calls.push(args)
+    }), /\[51\] Batch limit exceeded/);
+    assert.equal(calls.length, 0);
+  });
+
   test('validates and previews a campaign update', async () => {
     const result = await mutate({
       operations: [{ entity: 'campaigns', update: { Id: 333, Status: 'Paused' } }],

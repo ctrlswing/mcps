@@ -3,7 +3,7 @@
   "name": "io.github.ctrlswing/bing-ads-mcp",
   "title": "Microsoft Advertising (Bing Ads) MCP (ctrlswing)",
   "description": "Microsoft Advertising (Bing Ads) MCP for campaigns, Shopping mutations, reports, and feeds.",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "repository": {
     "source": "github",
     "url": "https://github.com/ctrlswing/mcps",
@@ -13,7 +13,7 @@
     {
       "registryType": "npm",
       "identifier": "@ctrlswing/bing-ads-mcp",
-      "version": "1.4.0",
+      "version": "1.4.1",
       "transport": {
         "type": "stdio"
       },

@@ -1,13 +1,7 @@
 import { bingRequest } from '../http.js';
 import { formatError, formatSuccess, redactSecrets } from '../utils/response-format.js';
 import { getAccountId, getCustomerId, readOnlyEnabled } from '../utils/validation.js';
-import {
-  validateOperations,
-  groupOperations,
-  buildApiRequest,
-  normalizeResponse,
-  buildRequestPreview
-} from '../utils/mutate-operations.js';
+import { buildRequestPreview, normalizeResponse } from '../utils/mutate-operations.js';
 
 export const MUTATE_TOOL = {
   name: 'mutate',
@@ -62,18 +56,16 @@ export async function mutate(params = {}, dependencies = {}) {
       throw new Error('Invalid dry_run or partial_failure: expected JSON booleans. Only dry_run: false executes writes.');
     }
 
-    // Validate all operations
-    const validationErrors = validateOperations(operations, accountId);
-    if (validationErrors.length > 0) {
-      const errorMsg = validationErrors
+    // Build every batch before sending anything. The preview and live requests must match.
+    const preview = buildRequestPreview(operations, accountId);
+    if (!preview.valid) {
+      const errorMsg = preview.errors
         .map((e) => `[${e.index}] ${e.message}`)
         .join('; ');
       throw new Error(`Invalid operations: ${errorMsg}`);
     }
 
-    // Dry-run: preview what would be sent
     if (dryRun) {
-      const preview = buildRequestPreview(operations, accountId);
       return formatSuccess({
         summary: `Dry run: ${operations.length} operation(s) validated. ${preview.requests.length} API call(s) would be made. Client-side validation only — no changes applied.`,
         data: preview.requests,
@@ -87,73 +79,43 @@ export async function mutate(params = {}, dependencies = {}) {
       });
     }
 
-    // Live execution
-    // Build every request before the first write. An invalid later group must
-    // not leave earlier changes applied without a result.
-    const groups = groupOperations(operations, accountId).map(group => ({
-      request: buildApiRequest(group, accountId),
-      indices: group.items.map(item => item.index),
-      entity: group.entity,
-      action: group.action,
-    }));
-    const allResults = [];
+    const allResults = new Array(operations.length);
     let totalSucceeded = 0;
     let totalFailed = 0;
 
-    for (const group of groups) {
-      const { request: apiRequest, indices } = group;
-
+    for (const { url, body, method, indices, entity, action } of preview.requests) {
       try {
-        const response = await request(
-          apiRequest.url,
-          apiRequest.body,
-          {
-            method: apiRequest.method,
-            accountId,
-            customerId
-          }
-        );
-
-        const results = normalizeResponse(response, group.entity, group.action, indices);
+        const response = await request(url, body, { method, accountId, customerId });
+        const results = normalizeResponse(response, entity, action, indices);
         for (const result of results) {
           if (result.error) result.error.message = redactSecrets(result.error.message);
-          allResults.push(result);
+          allResults[result.index] = result;
           if (result.success) {
             totalSucceeded++;
           } else {
             totalFailed++;
           }
         }
-
-        if (!partialFailure && totalFailed > 0) {
-          break;
-        }
       } catch (error) {
         // Whole-group failure — mark all operations in this group as failed
         for (const idx of indices) {
-          allResults.push({
+          allResults[idx] = {
             index: idx,
             success: false,
             error: { code: 0, message: redactSecrets(error.message), error_code: 'RequestFailed' }
-          });
+          };
           totalFailed++;
         }
-
-        if (!partialFailure) {
-          break;
-        }
       }
+      if (!partialFailure && totalFailed) break;
     }
 
-    const skipped = operations.length - allResults.length;
+    const skipped = operations.length - totalSucceeded - totalFailed;
     if (skipped) {
-      const attempted = new Set(allResults.map(result => result.index));
-      for (let index = 0; index < operations.length; index++) {
-        if (!attempted.has(index)) allResults.push({ index, success: false, skipped: true });
+      for (let index = 0; index < allResults.length; index++) {
+        allResults[index] ??= { index, success: false, skipped: true };
       }
     }
-    // Sort results by original index
-    allResults.sort((a, b) => a.index - b.index);
 
     if (totalSucceeded === 0 && totalFailed > 0) {
       throw new Error(`All ${totalFailed} attempted operation(s) failed (${skipped} skipped). First error: ${allResults[0]?.error?.message || 'Unknown'}. Check live state before retrying.`);

@@ -1,6 +1,6 @@
 {
   "name": "@ctrlswing/google-ads-mcp",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "mcpName": "io.github.ctrlswing/google-ads-mcp",
   "description": "Google Ads MCP server with GAQL queries, schema discovery, MCC routing and two-step validated writes",
   "main": "server/index.js",

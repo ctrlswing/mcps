@@ -1,71 +1,15 @@
 import { BING_BASE_URLS } from '../http.js';
 import { apiId, validateArray, validateId, validateOneOf } from './validation.js';
 
-const ACTION_KEYS = ['create', 'update', 'remove'];
-const SHOPPING_CAMPAIGN_TYPE = 'Shopping';
-
+const METHODS = { create: 'POST', update: 'PUT', remove: 'DELETE' };
+const ACTION_KEYS = Object.keys(METHODS);
 const ENTITY_CONFIG = {
-  campaigns: {
-    actions: {
-      create: { method: 'POST', url: `${BING_BASE_URLS.campaignManagement}/Campaigns` },
-      update: { method: 'PUT', url: `${BING_BASE_URLS.campaignManagement}/Campaigns` },
-      remove: { method: 'DELETE', url: `${BING_BASE_URLS.campaignManagement}/Campaigns` }
-    },
-    parentField: null, // uses accountId from context
-    batchLimit: 100,
-    idArrayKey: 'CampaignIds',
-    bodyCollectionKey: 'Campaigns',
-    deleteIdsKey: 'CampaignIds'
-  },
-  ad_groups: {
-    actions: {
-      create: { method: 'POST', url: `${BING_BASE_URLS.campaignManagement}/AdGroups` },
-      update: { method: 'PUT', url: `${BING_BASE_URLS.campaignManagement}/AdGroups` },
-      remove: { method: 'DELETE', url: `${BING_BASE_URLS.campaignManagement}/AdGroups` }
-    },
-    parentField: 'campaign_id',
-    parentApiKey: 'CampaignId',
-    batchLimit: 1000,
-    idArrayKey: 'AdGroupIds',
-    bodyCollectionKey: 'AdGroups',
-    deleteIdsKey: 'AdGroupIds'
-  },
-  keywords: {
-    actions: {
-      create: { method: 'POST', url: `${BING_BASE_URLS.campaignManagement}/Keywords` },
-      update: { method: 'PUT', url: `${BING_BASE_URLS.campaignManagement}/Keywords` },
-      remove: { method: 'DELETE', url: `${BING_BASE_URLS.campaignManagement}/Keywords` }
-    },
-    parentField: 'ad_group_id',
-    parentApiKey: 'AdGroupId',
-    batchLimit: 1000,
-    idArrayKey: 'KeywordIds',
-    bodyCollectionKey: 'Keywords',
-    deleteIdsKey: 'KeywordIds'
-  },
-  ads: {
-    actions: {
-      create: { method: 'POST', url: `${BING_BASE_URLS.campaignManagement}/Ads` },
-      update: { method: 'PUT', url: `${BING_BASE_URLS.campaignManagement}/Ads` },
-      remove: { method: 'DELETE', url: `${BING_BASE_URLS.campaignManagement}/Ads` }
-    },
-    parentField: 'ad_group_id',
-    parentApiKey: 'AdGroupId',
-    batchLimit: 50,
-    idArrayKey: 'AdIds',
-    bodyCollectionKey: 'Ads',
-    deleteIdsKey: 'AdIds'
-  },
-  negative_keywords: {
-    actions: {
-      create: { method: 'POST', url: `${BING_BASE_URLS.campaignManagement}/EntityNegativeKeywords` },
-      remove: { method: 'DELETE', url: `${BING_BASE_URLS.campaignManagement}/EntityNegativeKeywords` }
-    },
-    parentField: 'entity_id',
-    batchLimit: 20000
-  }
+  campaigns: { collection: 'Campaigns', ids: 'CampaignIds', batchLimit: 100 },
+  ad_groups: { collection: 'AdGroups', ids: 'AdGroupIds', parentField: 'campaign_id', parentApiKey: 'CampaignId', batchLimit: 1000 },
+  keywords: { collection: 'Keywords', ids: 'KeywordIds', parentField: 'ad_group_id', parentApiKey: 'AdGroupId', batchLimit: 1000 },
+  ads: { collection: 'Ads', ids: 'AdIds', parentField: 'ad_group_id', parentApiKey: 'AdGroupId', batchLimit: 50 },
+  negative_keywords: { collection: 'EntityNegativeKeywords', parentField: 'entity_id', batchLimit: 20000 }
 };
-
 const SUPPORTED_ENTITIES = Object.keys(ENTITY_CONFIG);
 
 function isPlainObject(value) {
@@ -85,10 +29,6 @@ function normalizeBiddingSchemeType(type) {
 function normalizeSettingType(type) {
   if (typeof type !== 'string' || type.length === 0) {
     return type;
-  }
-
-  if (type === 'Shopping') {
-    return 'ShoppingSetting';
   }
 
   return type.endsWith('Setting') ? type : `${type}Setting`;
@@ -119,7 +59,7 @@ function shoppingPriority(value) {
 
 function validateCampaignBody(body, action, index, errors) {
   const shoppingSetting = getShoppingSetting(body.Settings);
-  const shoppingCreate = action === 'create' && body.CampaignType === SHOPPING_CAMPAIGN_TYPE;
+  const shoppingCreate = action === 'create' && body.CampaignType === 'Shopping';
   if (shoppingCreate && !shoppingSetting) {
     errors.push({
       index,
@@ -187,13 +127,11 @@ function computeParentId(op, body, config, accountId) {
   return String(accountId);
 }
 
-/**
- * Validate all operations and return errors (if any).
- */
-export function validateOperations(ops, accountId) {
+// Group as we validate. No request is sent until the entire input is valid.
+function prepareOperations(ops, accountId) {
   validateArray(ops, 'operations');
-
   const errors = [];
+  const groups = new Map();
 
   for (let i = 0; i < ops.length; i++) {
     const op = ops[i];
@@ -217,7 +155,7 @@ export function validateOperations(ops, accountId) {
     }
 
     const config = ENTITY_CONFIG[op.entity];
-    if (!config.actions[action]) {
+    if (op.entity === 'negative_keywords' && action === 'update') {
       errors.push({ index: i, message: `Action "${action}" not supported for entity "${op.entity}"` });
       continue;
     }
@@ -251,58 +189,29 @@ export function validateOperations(ops, accountId) {
     if (op.entity === 'campaigns') {
       validateCampaignBody(body, action, i, errors);
     }
-  }
 
-  // Enforce batch limits per (entity, action, parentId) group
-  if (errors.length === 0) {
-    const counts = new Map();
-    for (const op of ops) {
-      const action = getActionType(op);
-      const body = op[action];
-      const config = ENTITY_CONFIG[op.entity];
-      const parentId = computeParentId(op, body, config, accountId);
-
-      const key = `${op.entity}|${action}|${parentId}`;
-      counts.set(key, (counts.get(key) || 0) + 1);
-
-      if (counts.get(key) > config.batchLimit) {
-        errors.push({ index: ops.indexOf(op), message: `Batch limit exceeded for ${op.entity} ${action}: max ${config.batchLimit} per request` });
-        break;
-      }
+    if (errors.length) continue;
+    const parentId = computeParentId(op, body, config, accountId);
+    const key = `${op.entity}|${action}|${parentId}`;
+    if (!groups.has(key)) groups.set(key, { entity: op.entity, action, parentId, items: [] });
+    const { items } = groups.get(key);
+    if (items.length >= config.batchLimit) {
+      errors.push({ index: i, message: `Batch limit exceeded for ${op.entity} ${action}: max ${config.batchLimit} per request` });
+    } else {
+      items.push({ index: i, body });
     }
   }
-
-  return errors;
+  return { errors, groups: [...groups.values()] };
 }
 
-/**
- * Group operations by (entity, action, parentId) for batching into API calls.
- * Returns array of groups, each with: entity, action, parentId, items (with original indices).
- */
+export function validateOperations(ops, accountId) {
+  return prepareOperations(ops, accountId).errors;
+}
+
 export function groupOperations(ops, accountId) {
-  const groupMap = new Map();
-
-  for (let i = 0; i < ops.length; i++) {
-    const op = ops[i];
-    const action = getActionType(op);
-    const body = op[action];
-    const config = ENTITY_CONFIG[op.entity];
-    const parentId = computeParentId(op, body, config, accountId);
-
-    const key = `${op.entity}|${action}|${parentId}`;
-    if (!groupMap.has(key)) {
-      groupMap.set(key, {
-        entity: op.entity,
-        action,
-        parentId,
-        items: []
-      });
-    }
-
-    groupMap.get(key).items.push({ index: i, body });
-  }
-
-  return Array.from(groupMap.values());
+  const { errors, groups } = prepareOperations(ops, accountId);
+  if (errors.length) throw new Error(errors[0].message);
+  return groups;
 }
 
 /**
@@ -311,148 +220,60 @@ export function groupOperations(ops, accountId) {
 export function buildApiRequest(group, accountId) {
   const { entity, action, items } = group;
   const config = ENTITY_CONFIG[entity];
-  const endpoint = config.actions[action];
+  const url = `${BING_BASE_URLS.campaignManagement}/${config.collection}`;
+  const method = METHODS[action];
 
   if (entity === 'negative_keywords') {
-    return buildNegativeKeywordRequest(group, endpoint);
+    return { url, method, body: buildNegativeKeywordBody(group) };
   }
 
+  const body = entity === 'campaigns'
+    ? { AccountId: apiId(accountId, 'account_id') }
+    : { [config.parentApiKey]: apiId(items[0].body[config.parentField], config.parentField) };
   if (action === 'remove') {
-    return buildDeleteRequest(group, accountId, config, endpoint);
+    body[config.ids] = items.map(item => apiId(item.body.Id, 'Id'));
+  } else {
+    body[config.collection] = items.map(item => {
+      if (entity === 'campaigns') return transformCampaignForApi(item.body);
+      const cleaned = { ...item.body };
+      delete cleaned[config.parentField];
+      return entity === 'ads' ? transformAdForApi(cleaned) : cleaned;
+    });
   }
-
-  return buildCreateUpdateRequest(group, accountId, config, endpoint);
+  return { url, method, body };
 }
 
 function transformAdForApi(ad) {
-  const transformed = { ...ad };
-
-  // Ensure Type field is set for the API
-  if (!transformed.Type && transformed.AdType) {
-    transformed.Type = transformed.AdType;
-    delete transformed.AdType;
+  ad.Type ||= ad.AdType || 'ResponsiveSearch';
+  delete ad.AdType;
+  for (const field of ['Headlines', 'Descriptions']) {
+    const alias = field.toLowerCase();
+    const values = ad[alias] ?? ad[field];
+    if (!Array.isArray(values)) continue;
+    ad[field] = values.map(item => typeof item === 'string'
+      ? { Asset: { Type: 'TextAsset', Text: item } }
+      : item);
+    delete ad[alias];
   }
-  if (!transformed.Type) {
-    transformed.Type = 'ResponsiveSearch';
+  for (const [alias, field] of [['final_urls', 'FinalUrls'], ['path_1', 'Path1'], ['path_2', 'Path2']]) {
+    if (ad[alias] === undefined) continue;
+    ad[field] ??= ad[alias];
+    delete ad[alias];
   }
-
-  // Transform headlines array of strings into AssetLink format
-  if (transformed.headlines && Array.isArray(transformed.headlines)) {
-    transformed.Headlines = transformed.headlines.map((text) => ({
-      Asset: { Type: 'TextAsset', Text: text }
-    }));
-    delete transformed.headlines;
-  } else if (transformed.Headlines && Array.isArray(transformed.Headlines)) {
-    // Check if already in correct format or needs transformation
-    if (typeof transformed.Headlines[0] === 'string') {
-      transformed.Headlines = transformed.Headlines.map((text) => ({
-        Asset: { Type: 'TextAsset', Text: text }
-      }));
-    }
-  }
-
-  // Transform descriptions array of strings into AssetLink format
-  if (transformed.descriptions && Array.isArray(transformed.descriptions)) {
-    transformed.Descriptions = transformed.descriptions.map((text) => ({
-      Asset: { Type: 'TextAsset', Text: text }
-    }));
-    delete transformed.descriptions;
-  } else if (transformed.Descriptions && Array.isArray(transformed.Descriptions)) {
-    if (typeof transformed.Descriptions[0] === 'string') {
-      transformed.Descriptions = transformed.Descriptions.map((text) => ({
-        Asset: { Type: 'TextAsset', Text: text }
-      }));
-    }
-  }
-
-  // Normalize final_urls to FinalUrls
-  if (transformed.final_urls && !transformed.FinalUrls) {
-    transformed.FinalUrls = transformed.final_urls;
-    delete transformed.final_urls;
-  }
-
-  // Normalize path fields
-  if (transformed.path_1 && !transformed.Path1) {
-    transformed.Path1 = transformed.path_1;
-    delete transformed.path_1;
-  }
-  if (transformed.path_2 && !transformed.Path2) {
-    transformed.Path2 = transformed.path_2;
-    delete transformed.path_2;
-  }
-
-  return transformed;
+  return ad;
 }
 
-// Seed a request body with the account or parent entity key expected by the API.
-function seedParentKey(entity, items, config, accountId) {
-  if (entity === 'campaigns') {
-    return { AccountId: apiId(accountId, 'account_id') };
-  }
-  return { [config.parentApiKey]: apiId(items[0].body[config.parentField], config.parentField) };
-}
-
-function buildCreateUpdateRequest(group, accountId, config, endpoint) {
-  const { entity, items } = group;
-
-  const entities = items.map(({ body }) => {
-    const cleaned = { ...body };
-    // Strip parent field — it's sent as a top-level key
-    if (config.parentField) {
-      delete cleaned[config.parentField];
-    }
-    // Transform ad objects into the format the Bing Ads REST API expects
-    if (entity === 'ads') {
-      return transformAdForApi(cleaned);
-    }
-    if (entity === 'campaigns') {
-      return transformCampaignForApi(cleaned);
-    }
-    return cleaned;
-  });
-
-  const requestBody = seedParentKey(entity, items, config, accountId);
-  requestBody[config.bodyCollectionKey] = entities;
-
-  return {
-    url: endpoint.url,
-    method: endpoint.method,
-    body: requestBody
-  };
-}
-
-function buildDeleteRequest(group, accountId, config, endpoint) {
-  const { entity, items } = group;
-
-  const ids = items.map(({ body }) => apiId(body.Id, 'Id'));
-  const requestBody = seedParentKey(entity, items, config, accountId);
-  requestBody[config.deleteIdsKey] = ids;
-
-  return {
-    url: endpoint.url,
-    method: endpoint.method,
-    body: requestBody
-  };
-}
-
-function buildNegativeKeywordRequest(group, endpoint) {
-  const { action, items } = group;
-
-  // Microsoft accepts one campaign/ad group per request. Both actions use
-  // NegativeKeywords objects. NegativeKeywordIds is a response field only.
+function buildNegativeKeywordBody({ action, items }) {
+  // Both actions expect NegativeKeywords. NegativeKeywordIds is a response field.
   const { entity_id, entity_type } = items[0].body;
   return {
-    url: endpoint.url,
-    method: endpoint.method,
-    body: {
-      EntityNegativeKeywords: [{
-        EntityId: apiId(entity_id, 'entity_id'),
-        EntityType: entity_type,
-        NegativeKeywords: items.map(({ body }) => action === 'create'
-          ? { Text: body.Text, MatchType: body.MatchType }
-          : { Id: apiId(body.Id, 'Id') })
-      }]
-    }
+    EntityNegativeKeywords: [{
+      EntityId: apiId(entity_id, 'entity_id'),
+      EntityType: entity_type,
+      NegativeKeywords: items.map(({ body }) => action === 'create'
+        ? { Text: body.Text, MatchType: body.MatchType }
+        : { Id: apiId(body.Id, 'Id') })
+    }]
   };
 }
 
@@ -494,7 +315,7 @@ export function normalizeResponse(response, entity, action, indices) {
     errorsByIndex.set(position, error);
   }
 
-  const ids = negative ? response.NegativeKeywordIds?.[0]?.Ids : response[ENTITY_CONFIG[entity].idArrayKey];
+  const ids = negative ? response.NegativeKeywordIds?.[0]?.Ids : response[ENTITY_CONFIG[entity].ids];
   return indices.map((index, position) => {
     if (errorsByIndex.has(position)) return failed(index, errorsByIndex.get(position));
     if (action === 'create') {
@@ -514,24 +335,14 @@ export function normalizeResponse(response, entity, action, indices) {
  * Build a dry-run preview of what would be sent.
  */
 export function buildRequestPreview(ops, accountId) {
-  const validationErrors = validateOperations(ops, accountId);
-  if (validationErrors.length > 0) {
-    return { valid: false, errors: validationErrors };
-  }
-
-  const groups = groupOperations(ops, accountId);
-  const requests = groups.map((group) => {
-    const apiRequest = buildApiRequest(group, accountId);
-    return {
-      entity: group.entity,
-      action: group.action,
-      operationCount: group.items.length,
-      indices: group.items.map((item) => item.index),
-      url: apiRequest.url,
-      method: apiRequest.method,
-      body: apiRequest.body
-    };
-  });
-
+  const { errors, groups } = prepareOperations(ops, accountId);
+  if (errors.length) return { valid: false, errors };
+  const requests = groups.map(group => ({
+    entity: group.entity,
+    action: group.action,
+    operationCount: group.items.length,
+    indices: group.items.map(item => item.index),
+    ...buildApiRequest(group, accountId)
+  }));
   return { valid: true, requests };
 }

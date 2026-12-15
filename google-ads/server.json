@@ -3,7 +3,7 @@
   "name": "io.github.ctrlswing/google-ads-mcp",
   "title": "Google Ads MCP (ctrlswing)",
   "description": "Google Ads MCP server with GAQL queries, field discovery, MCC routing, and propose/apply writes.",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "repository": {
     "source": "github",
     "url": "https://github.com/ctrlswing/mcps",
@@ -13,7 +13,7 @@
     {
       "registryType": "npm",
       "identifier": "@ctrlswing/google-ads-mcp",
-      "version": "2.0.0",
+      "version": "2.0.1",
       "transport": {
         "type": "stdio"
       },

@@ -9,7 +9,7 @@ import {
   validateRequired
 } from '../utils/validation.js';
 
-const ENTITY_TYPES = ['Ad', 'Keyword'];
+export const ENTITY_TYPES = ['Ad', 'Keyword'];
 
 const ENDPOINT = `${BING_BASE_URLS.campaignManagement}/EditorialReasons/QueryByIds`;
 
@@ -35,6 +35,7 @@ export async function getEditorialReasons(params = {}, dependencies = {}) {
     validateRequired(params, ['entity_type', 'entity_ids']);
     validateEnum(params.entity_type, ENTITY_TYPES, 'entity_type');
     validateArray(params.entity_ids, 'entity_ids');
+    if (params.entity_ids.length > 1000) throw new Error('Invalid entity_ids: maximum 1000 pairs per request');
 
     const accountId = getAccountId(params);
     const customerId = getCustomerId(params);

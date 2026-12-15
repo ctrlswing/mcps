@@ -6,21 +6,23 @@ import { PROPOSE_CHANGES_OUTPUT_SCHEMA } from './propose-changes.js';
 import { MAX_OPERATIONS_PER_PROPOSAL } from '../utils/operation-transform.js';
 
 export const SERVER_INSTRUCTIONS =
-  'Google Ads MCP server. Call list_accounts first to discover 10-digit customer IDs (dashes/spaces accepted). ' +
+  'Use explicit customer_id and login_customer_id when known. Use list_accounts for discovery only. ' +
   'Use describe_resource to inspect field types, enums, and compatible metrics/segments. ' +
-  'query returns raw Google Ads API values (no automatic micros conversion; see query description). ' +
-  'Writes are two-step: validate and review impact with propose_changes, then pass the exact operations and single-use token to apply_changes.';
+  'query returns raw Google Ads API values. Check metadata.query_truncated before computing totals. ' +
+  'propose_changes validates and shows impact. Only when apply_changes is available and the change is authorized, pass the exact operations and single-use token to apply_changes.';
+
+const readAnnotations = {
+  readOnlyHint: true,
+  destructiveHint: false,
+  idempotentHint: true,
+  openWorldHint: true,
+};
 
 export const ALL_TOOLS = [
   {
     name: 'list_accounts',
     description: 'Discover accessible Google Ads accounts across all reachable MCCs and direct accounts. Omits closed, canceled, and suspended accounts unless requested (reporting omitted counts).',
-    annotations: {
-      readOnlyHint: true,
-      destructiveHint: false,
-      idempotentHint: true,
-      openWorldHint: true,
-    },
+    annotations: readAnnotations,
     inputSchema: {
       type: 'object',
       properties: {
@@ -54,12 +56,7 @@ export const ALL_TOOLS = [
   {
     name: 'query',
     description: 'Execute a GAQL SELECT query and return compact tabular JSON (data.fields + positional data.rows arrays) with enum names (strings) and raw Google Ads API numeric values. Auto-adds PARAMETERS omit_unselected_resource_names=true unless set. Fields in micros (divide by 1,000,000): *_micros and metrics.average_cpc, average_cpm, average_cpv, average_cpe, average_cost, cost_per_conversion, cost_per_all_conversions. Value fields like conversions_value are already in account currency.',
-    annotations: {
-      readOnlyHint: true,
-      destructiveHint: false,
-      idempotentHint: true,
-      openWorldHint: true,
-    },
+    annotations: readAnnotations,
     inputSchema: {
       type: 'object',
       properties: {
@@ -87,12 +84,7 @@ export const ALL_TOOLS = [
   {
     name: 'describe_resource',
     description: 'Inspect a Google Ads resource schema via GoogleAdsFieldService (cached per process, no account routing). Returns full types/enums/flags/metrics/segments when filtered or <=40 fields; large unfiltered resources default to field names + counts.',
-    annotations: {
-      readOnlyHint: true,
-      destructiveHint: false,
-      idempotentHint: true,
-      openWorldHint: true,
-    },
+    annotations: readAnnotations,
     inputSchema: {
       type: 'object',
       properties: {
@@ -125,12 +117,7 @@ export const ALL_TOOLS = [
   {
     name: 'propose_changes',
     description: `Validate write operations without applying, compute factual before->after diffs, reversibility, shared-campaign impact, and trailing 30-day spend, and return a signed single-use token (expires in 15m). Max ${MAX_OPERATIONS_PER_PROPOSAL} ops/proposal; partial_failure defaults to false. Formats: standard ({ create/update/remove }) or Opteo ({ entity, operation, resource }). Campaign creates require explicit contains_eu_political_advertising and a bidding strategy. IMAGE asset creates accept absolute image_file_path (JPEG/PNG, max 5MB).`,
-    annotations: {
-      readOnlyHint: true,
-      destructiveHint: false,
-      idempotentHint: false,
-      openWorldHint: true,
-    },
+    annotations: { ...readAnnotations, idempotentHint: false },
     inputSchema: {
       type: 'object',
       properties: {

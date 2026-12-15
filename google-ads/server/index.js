@@ -11,11 +11,9 @@ import {
   ReadResourceRequestSchema,
 } from '@modelcontextprotocol/sdk/types.js';
 
-// Import auth for validation
 import { validateEnvironment } from './auth.js';
 import { readOnlyEnabled } from './utils/validation.js';
 
-// Import tools
 import { getTools, SERVER_INSTRUCTIONS } from './tools/definitions.js';
 import { listAccounts } from './tools/list-accounts.js';
 import { runGaqlQuery } from './tools/gaql-query.js';
@@ -24,10 +22,11 @@ import { proposeChanges } from './tools/propose-changes.js';
 import { applyChanges } from './tools/apply-changes.js';
 import { formatError, redactSecrets } from './utils/response-format.js';
 
-// Import resources
 import { getResourcesList, readResource } from './resources/index.js';
 
-// Server metadata
+export { queryRows } from './tools/gaql-query.js';
+export { redactSecrets };
+
 const { version: SERVER_VERSION } = JSON.parse(
   readFileSync(new URL('../package.json', import.meta.url), 'utf8')
 );
@@ -68,6 +67,14 @@ export function installStdioLoggingGuard(targetConsole = console) {
   targetConsole.debug = toStderr;
 }
 
+const toolsByName = {
+  list_accounts: listAccounts,
+  query: runGaqlQuery,
+  describe_resource: describeResource,
+  propose_changes: proposeChanges,
+  apply_changes: applyChanges,
+};
+
 /**
  * Dispatch a tool call and always return an MCP CallToolResult (with isError: true on failure).
  * @param {string} name
@@ -77,37 +84,13 @@ export function installStdioLoggingGuard(targetConsole = console) {
  */
 export async function handleToolCall(name, params = {}, options = {}) {
   const { readOnly = readOnlyEnabled(), handlers = {} } = options;
-  const dispatch = {
-    list_accounts: handlers.list_accounts || listAccounts,
-    query: handlers.query || runGaqlQuery,
-    describe_resource: handlers.describe_resource || describeResource,
-    propose_changes: handlers.propose_changes || proposeChanges,
-    apply_changes: handlers.apply_changes || applyChanges,
-  };
-
   try {
-    switch (name) {
-      case 'list_accounts':
-        return await dispatch.list_accounts(params);
-
-      case 'query':
-        return await dispatch.query(params);
-
-      case 'describe_resource':
-        return await dispatch.describe_resource(params);
-
-      case 'propose_changes':
-        return await dispatch.propose_changes(params);
-
-      case 'apply_changes':
-        if (readOnly) {
-          return formatError(new Error('apply_changes is disabled in read-only mode (GOOGLE_ADS_READ_ONLY=true)'));
-        }
-        return await dispatch.apply_changes(params);
-
-      default:
-        return formatError(new Error(`Unknown tool: ${name}`));
+    if (!Object.hasOwn(toolsByName, name)) return formatError(new Error(`Unknown tool: ${name}`));
+    if (name === 'apply_changes' && readOnly) {
+      return formatError(new Error('apply_changes is disabled in read-only mode (GOOGLE_ADS_READ_ONLY=true)'));
     }
+    const handle = handlers[name] ?? toolsByName[name];
+    return await handle(params);
   } catch (error) {
     console.error(`Tool error (${name}):`, redactSecrets(error?.message || String(error)));
     return formatError(error);
@@ -136,23 +119,15 @@ export function createServer({ readOnly = readOnlyEnabled(), handlers = {} } = {
 
   const tools = getTools({ readOnly });
 
-  // Register list_tools handler
-  server.setRequestHandler(ListToolsRequestSchema, async () => {
-    return { tools };
-  });
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools }));
 
-  // Register call_tool handler
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
     const { name, arguments: params } = request.params;
     return handleToolCall(name, params, { readOnly, handlers });
   });
 
-  // Register list_resources handler
-  server.setRequestHandler(ListResourcesRequestSchema, async () => {
-    return { resources: getResourcesList() };
-  });
+  server.setRequestHandler(ListResourcesRequestSchema, async () => ({ resources: getResourcesList() }));
 
-  // Register read_resource handler
   server.setRequestHandler(ReadResourceRequestSchema, async (request) => {
     const { uri } = request.params;
 
@@ -176,7 +151,6 @@ function isMainModule() {
   }
 }
 
-// Start server when executed directly
 async function main() {
   installStdioLoggingGuard();
 

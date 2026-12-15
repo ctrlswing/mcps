@@ -8,21 +8,13 @@ import {
   validateRequired
 } from '../utils/validation.js';
 
-const ENTITY_OPTIONS = ['campaigns', 'ad_groups', 'keywords', 'ads'];
-
-const ENTITY_ENDPOINTS = {
-  campaigns: `${BING_BASE_URLS.campaignManagement}/Campaigns/QueryByAccountId`,
-  ad_groups: `${BING_BASE_URLS.campaignManagement}/AdGroups/QueryByCampaignId`,
-  keywords: `${BING_BASE_URLS.campaignManagement}/Keywords/QueryByAdGroupId`,
-  ads: `${BING_BASE_URLS.campaignManagement}/Ads/QueryByAdGroupId`
+const ENTITIES = {
+  campaigns: { key: 'Campaigns', parent: 'AccountId', normalize: normalizeCampaign },
+  ad_groups: { key: 'AdGroups', parent: 'CampaignId', normalize: normalizeAdGroup },
+  keywords: { key: 'Keywords', parent: 'AdGroupId', normalize: normalizeKeyword },
+  ads: { key: 'Ads', parent: 'AdGroupId', normalize: normalizeAd },
 };
-
-const ENTITY_RESPONSE_KEYS = {
-  campaigns: 'Campaigns',
-  ad_groups: 'AdGroups',
-  keywords: 'Keywords',
-  ads: 'Ads'
-};
+export const ENTITY_OPTIONS = Object.keys(ENTITIES);
 
 function normalizeCampaign(campaign) {
   return {
@@ -66,16 +58,11 @@ function normalizeAd(ad) {
     final_urls: ad?.FinalUrls ?? []
   };
 
-  if (ad?.Headlines) {
-    base.headlines = ad.Headlines.map((h) => ({
-      text: h?.Asset?.Text ?? h?.Text ?? '',
-      editorial_status: h?.EditorialStatus ?? null
-    }));
-  }
-  if (ad?.Descriptions) {
-    base.descriptions = ad.Descriptions.map((d) => ({
-      text: d?.Asset?.Text ?? d?.Text ?? '',
-      editorial_status: d?.EditorialStatus ?? null
+  for (const field of ['Headlines', 'Descriptions']) {
+    if (!ad?.[field]) continue;
+    base[field.toLowerCase()] = ad[field].map(item => ({
+      text: item?.Asset?.Text ?? item?.Text ?? '',
+      editorial_status: item?.EditorialStatus ?? null
     }));
   }
 
@@ -92,72 +79,35 @@ function normalizeAd(ad) {
   return base;
 }
 
-function buildEntityRequest(entity, params, accountId) {
-  if (entity === 'campaigns') {
-    const campaignType = params.campaign_type || 'Search,Shopping,DynamicSearchAds,Audience,PerformanceMax';
-    return {
-      body: {
-        AccountId: apiId(accountId, 'account_id'),
-        CampaignType: campaignType,
-        ReturnAdditionalFields: 'BidStrategyId'
-      },
-      normalize: normalizeCampaign
-    };
+// Allow reporting clients to retain native fields such as full bidding schemes.
+export async function queryEntities(params = {}, { request = bingRequest } = {}) {
+  validateRequired(params, ['entity']);
+  validateEnum(params.entity, ENTITY_OPTIONS, 'entity');
+  const accountId = getAccountId(params);
+  const customerId = getCustomerId(params);
+  const { key, parent } = ENTITIES[params.entity];
+  const url = `${BING_BASE_URLS.campaignManagement}/${key}/QueryBy${parent}`;
+  const body = {};
+  if (params.entity === 'campaigns') {
+    body.AccountId = apiId(accountId, 'account_id');
+    body.CampaignType = params.campaign_type || 'Search,Shopping,DynamicSearchAds,Audience,PerformanceMax';
+    body.ReturnAdditionalFields = 'BidStrategyId';
+  } else {
+    const field = parent === 'CampaignId' ? 'campaign_id' : 'ad_group_id';
+    validateRequired(params, [field]);
+    body[parent] = apiId(params[field], field);
+    if (params.entity === 'ads') {
+      body.AdTypes = ['AppInstall', 'DynamicSearch', 'ExpandedText', 'Hotel', 'Product', 'ResponsiveAd', 'ResponsiveSearch'];
+    }
   }
-
-  if (entity === 'ad_groups') {
-    validateRequired(params, ['campaign_id']);
-    return {
-      body: {
-        CampaignId: apiId(params.campaign_id, 'campaign_id')
-      },
-      normalize: normalizeAdGroup
-    };
-  }
-
-  if (entity === 'keywords') {
-    validateRequired(params, ['ad_group_id']);
-    return {
-      body: {
-        AdGroupId: apiId(params.ad_group_id, 'ad_group_id')
-      },
-      normalize: normalizeKeyword
-    };
-  }
-
-  validateRequired(params, ['ad_group_id']);
-  return {
-    body: {
-      AdGroupId: apiId(params.ad_group_id, 'ad_group_id'),
-      AdTypes: [
-        'AppInstall',
-        'DynamicSearch',
-        'ExpandedText',
-        'Hotel',
-        'Product',
-        'ResponsiveAd',
-        'ResponsiveSearch'
-      ]
-    },
-    normalize: normalizeAd
-  };
+  const response = await request(url, body, { accountId, customerId });
+  return { accountId, customerId, data: response?.[key] ?? [] };
 }
 
 export async function query(params = {}, dependencies = {}) {
-  const request = dependencies.request || bingRequest;
-
   try {
-    validateRequired(params, ['entity']);
-    validateEnum(params.entity, ENTITY_OPTIONS, 'entity');
-
-    const accountId = getAccountId(params);
-    const customerId = getCustomerId(params);
-    const endpoint = ENTITY_ENDPOINTS[params.entity];
-    const responseKey = ENTITY_RESPONSE_KEYS[params.entity];
-
-    const { body, normalize } = buildEntityRequest(params.entity, params, accountId);
-    const response = await request(endpoint, body, { accountId, customerId });
-    const records = (response?.[responseKey] || []).map(normalize);
+    const { accountId, customerId, data } = await queryEntities(params, dependencies);
+    const records = data.map(ENTITIES[params.entity].normalize);
 
     return formatSuccess({
       summary: `Found ${records.length} ${params.entity.replace('_', ' ')} in account ${accountId}`,

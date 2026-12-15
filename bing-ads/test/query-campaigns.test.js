@@ -21,6 +21,21 @@ afterEach(() => {
 });
 
 describe('query', () => {
+  test('batch and chat consumers share routing while retaining native bid targets for batch use', async () => {
+    const { query, queryEntities } = await import('../server/tools/query-campaigns.js');
+    const calls = [];
+    const campaign = { Id: '987', BiddingScheme: { Type: 'TargetCpa', TargetCpa: 12 } };
+    const request = async (...args) => { calls.push(args); return { Campaigns: [campaign] }; };
+    const args = { entity: 'campaigns', account_id: '9223372036854775807', customer_id: '123' };
+    const raw = await queryEntities(args, { request });
+    const chat = await query(args, { request });
+    assert.deepEqual(raw.data, [campaign]);
+    assert.equal(JSON.parse(chat.content[0].text).data[0].bidding_scheme_type, 'TargetCpa');
+    assert.deepEqual(calls[0], calls[1]);
+    assert.equal(calls[0][1].AccountId, args.account_id);
+    assert.equal(calls[0][2].customerId, args.customer_id);
+  });
+
   test('routes campaigns query with required campaign_type', async () => {
     const { query } = await import('../server/tools/query-campaigns.js');
     let captured = null;
